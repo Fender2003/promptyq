@@ -1,0 +1,312 @@
+{
+  "name": "promptyq-vscode",
+  "displayName": "PromptyQ - AI Coding Coach",
+  "description": "Passive IDE LSP Bridge & Mastery Cockpit HUD for Claude Code, Codex CLI, Gemini CLI, and Cursor — real-time quota savings, suppression laundering detection, Clarity Cards, and optional agent workspace.",
+  "version": "2.0.0",
+  "publisher": "promptyq",
+  "license": "MIT",
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#F2D974",
+    "theme": "light"
+  },
+  "pricing": "Free",
+  "homepage": "https://github.com/Fender2003/promptyq",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "AI",
+    "Education",
+    "Other"
+  ],
+  "keywords": [
+    "ai",
+    "agents",
+    "codex",
+    "claude code",
+    "gemini",
+    "code review",
+    "productivity",
+    "coaching"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "PromptyQ runs coding agents that read and modify files in your workspace, so it only runs in trusted folders."
+    },
+    "virtualWorkspaces": false
+  },
+  "activationEvents": [
+    "onStartupFinished",
+    "onUri"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "promptyq",
+          "title": "PromptyQ",
+          "icon": "media/promptyq.svg"
+        }
+      ]
+    },
+    "views": {
+      "promptyq": [
+        {
+          "type": "webview",
+          "id": "promptyq.miniSidebar",
+          "name": "Project Cockpit"
+        },
+        {
+          "type": "webview",
+          "id": "promptyq.workspace",
+          "name": "Agent Chat",
+          "when": "config.promptyq.mode == full"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "PromptyQ",
+      "properties": {
+        "promptyq.mode": {
+          "type": "string",
+          "enum": [
+            "passive",
+            "full"
+          ],
+          "enumDescriptions": [
+            "Passive IDE LSP Bridge & Mastery Cockpit HUD for native Claude Code, Codex CLI, Gemini CLI, and Cursor workflows without forcing a sidebar chat UI.",
+            "Full mode: enables the optional built-in Agent Chat sidebar alongside passive IDE monitoring and the Cockpit HUD."
+          ],
+          "default": "passive",
+          "description": "PromptyQ extension mode. Leave on ‘passive’ when using native CLI agents in your terminal or Cursor Composer."
+        },
+        "promptyq.showClarityCards": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show Plain-English Clarity Cards in the Cockpit HUD on complex diffs (>120 lines or ≥3 files)."
+        },
+        "promptyq.clarityCardMinLines": {
+          "type": "number",
+          "default": 120,
+          "minimum": 20,
+          "description": "Minimum total changed lines required before automatically synthesizing a Plain-English Clarity Card."
+        },
+        "promptyq.serverUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:8765",
+          "markdownDescription": "PromptyQ server address. Defaults to local zero-login mode (`http://127.0.0.1:8765`); change it only if your team runs a shared server. Must be `https://` for remote hosts (plain `http://` is only allowed for `localhost` / `127.0.0.1`)."
+        },
+        "promptyq.redactSensitiveContent": {
+          "type": "boolean",
+          "default": true,
+          "description": "Redact common secret/token patterns from prompts, responses and diffs before they leave your machine."
+        },
+        "promptyq.captureEnabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Capture prompts, agent responses, tool activity, diagnostics and test outcomes. Only enable after reading what is collected (run ‘PromptyQ: Enable Capture’)."
+        },
+        "promptyq.uploadIntervalMs": {
+          "type": "number",
+          "default": 300000,
+          "minimum": 60000,
+          "description": "How often buffered events are uploaded, in milliseconds."
+        },
+        "promptyq.codexPath": {
+          "type": "string",
+          "default": "codex",
+          "description": "Codex CLI executable. Set this to the full path when `codex` is not on your PATH."
+        },
+        "promptyq.codexModel": {
+          "type": "string",
+          "description": "Optional model passed to `codex exec -m`."
+        },
+        "promptyq.signInCallback": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "loopback",
+            "uri"
+          ],
+          "enumDescriptions": [
+            "Loopback when VS Code runs locally on the desktop; the editor link (vscode://…) on remote hosts and in the browser.",
+            "Always hand the sign-in back through a temporary listener on 127.0.0.1 (needs the port reachable from your browser).",
+            "Always hand the sign-in back through the editor link (vscode://…). The operating system picks which editor opens it."
+          ],
+          "default": "auto",
+          "description": "How ‘PromptyQ: Sign In’ gets the result back from the browser. Change it only if browser sign-in does not finish."
+        },
+        "promptyq.followUpBehavior": {
+          "type": "string",
+          "enum": [
+            "queue",
+            "steer"
+          ],
+          "enumDescriptions": [
+            "Queue the message and send it when the agent finishes the current turn.",
+            "Add the message to the running turn (Codex steers natively; Claude Code stops the turn and continues with your message)."
+          ],
+          "default": "queue",
+          "description": "What Enter does when you send a message while Codex or Claude Code is still working. Cmd/Ctrl+Shift+Enter does the other one."
+        },
+        "promptyq.captureDiffs": {
+          "type": "string",
+          "enum": [
+            "full",
+            "stats",
+            "off"
+          ],
+          "enumDescriptions": [
+            "Upload a redacted, size-capped diff per agent turn (enables security, test and design analysis).",
+            "Upload only per-file line counts; code-content signals are unavailable.",
+            "Do not snapshot the working tree."
+          ],
+          "default": "full",
+          "description": "How much of each agent turn's code change is captured. Snapshots never modify your git index or working tree."
+        },
+        "promptyq.trackEditorActivity": {
+          "type": "boolean",
+          "default": true,
+          "description": "Capture which files you open/scroll, hand edits, window focus and terminal commands (used to judge whether agent output was reviewed)."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "promptyq.toggleProjectTracking",
+        "title": "Toggle Project Tracking for Current Workspace",
+        "category": "PromptyQ",
+        "icon": "$(pulse)"
+      },
+      {
+        "command": "promptyq.openHud",
+        "title": "Open Mastery Cockpit HUD",
+        "category": "PromptyQ",
+        "icon": "$(shield)"
+      },
+      {
+        "command": "promptyq.runPqInit",
+        "title": "Run pq init in Terminal",
+        "category": "PromptyQ",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "promptyq.compileGuardrail",
+        "title": "Compile Guardrail Policy",
+        "category": "PromptyQ",
+        "icon": "$(law)"
+      },
+      {
+        "command": "promptyq.open",
+        "title": "Open Agent Workspace",
+        "category": "PromptyQ"
+      },
+      {
+        "command": "promptyq.connect",
+        "title": "Sign In",
+        "category": "PromptyQ"
+      },
+      {
+        "command": "promptyq.signInWithPassword",
+        "title": "Sign In with Email and Password",
+        "category": "PromptyQ"
+      },
+      {
+        "command": "promptyq.signOut",
+        "title": "Sign Out",
+        "category": "PromptyQ",
+        "icon": "$(sign-out)"
+      },
+      {
+        "command": "promptyq.openDashboard",
+        "title": "Open Dashboard",
+        "category": "PromptyQ"
+      },
+      {
+        "command": "promptyq.openSettings",
+        "title": "Open Account Settings",
+        "category": "PromptyQ"
+      },
+      {
+        "command": "promptyq.enableCapture",
+        "title": "Enable Capture",
+        "category": "PromptyQ"
+      },
+      {
+        "command": "promptyq.disableCapture",
+        "title": "Disable Capture",
+        "category": "PromptyQ"
+      },
+      {
+        "command": "promptyq.flushNow",
+        "title": "Upload Buffered Events Now",
+        "category": "PromptyQ"
+      },
+      {
+        "command": "promptyq.recordPromptSubmitted",
+        "title": "Record Prompt Submitted",
+        "category": "PromptyQ"
+      },
+      {
+        "command": "promptyq.recordResponseReceived",
+        "title": "Record Response Received",
+        "category": "PromptyQ"
+      },
+      {
+        "command": "promptyq.recordAccepted",
+        "title": "Record Suggestion Accepted",
+        "category": "PromptyQ"
+      },
+      {
+        "command": "promptyq.recordRejected",
+        "title": "Record Suggestion Rejected",
+        "category": "PromptyQ"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "promptyq.signOut",
+          "when": "view == promptyq.workspace && promptyq.signedIn",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "promptyq.recordPromptSubmitted",
+          "when": "false"
+        },
+        {
+          "command": "promptyq.recordResponseReceived",
+          "when": "false"
+        },
+        {
+          "command": "promptyq.recordAccepted",
+          "when": "false"
+        },
+        {
+          "command": "promptyq.recordRejected",
+          "when": "false"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc -p . --noEmit",
+    "build": "npm run typecheck && node esbuild.mjs",
+    "vscode:prepublish": "npm run build -- --production",
+    "package": "vsce package",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.15",
+    "@types/vscode": "^1.90.0",
+    "@vscode/vsce": "3.9.2",
+    "esbuild": "0.28.2",
+    "typescript": "^5.5.4",
+    "vitest": "4.1.12"
+  }
+}

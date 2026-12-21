@@ -1,0 +1,33 @@
+# Secrets / local configuration
+.env
+.env.local
+.env.*
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+dist/
+build/
+
+# Local databases and logs
+*.sqlite3*
+*.log
+.promptyq/
+
+# Node / VS Code extension
+node_modules/
+vscode-extension/.vite/
+vscode-extension/dist/
+vscode-extension/.dev-server-url
+*.vsix
+
+# Native macOS build outputs
+macos-mini/dist/
+*.dmg
+
+# OS / editors
+.DS_Store
