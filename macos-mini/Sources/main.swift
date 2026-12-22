@@ -1,13 +1,14 @@
-// PromptyQ Mini — Native macOS Floating Collapsible Sidebar Utility
+// PromptyQ — Native macOS Floating Collapsible Side Panel Utility
 // Zero Electron overhead (~2 MB binary) · Swift 5.9+ · AppKit + WebKit + Carbon
 //
 // Features:
-//   - Menu bar "PQ" status item + global ⌘⇧P right-edge floating NSPanel
+//   - Q-Aperture native menu bar status item + global ⌘⇧P right-edge floating NSPanel
 //   - Smoothly animates between Expanded (332px), Collapsed Edge Rail (44px), and Hidden
 //   - Works beside full-screen T3 Code, Cursor, VS Code, Ghostty, iTerm2, Claude, Codex, Gemini
 //   - Auto-syncs active project via kqueue DispatchSource watching ~/.promptyq/projects.json
+//   - 1-click .dmg first-launch bootstrap + zero-login /auth/web-handoff session cookie
 //   - Strictly validates server URLs (https:// or http://127.0.0.1 / http://localhost only)
-//   - Persistent WKWebsiteDataStore cookies; never logs or passes tokens in args
+//   - Persistent WKWebsiteDataStore cookies; never logs or passes tokens in URLs or args
 
 import Cocoa
 import CommonCrypto
@@ -16,10 +17,12 @@ import QuartzCore
 import WebKit
 import Carbon
 
+let DEFAULT_HOSTED_SERVER_URL = "https://v3.92-5-14-65.sslip.io"
+
 // MARK: - Client Version & Update Helpers
 
 enum ClientVersion {
-    static let defaultVersion = "3.2.0"
+    static let defaultVersion = "3.3.0"
 
     static let current: String = {
         if let raw = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
@@ -110,7 +113,7 @@ enum ServerURLValidator {
         let projectId: String?
     }
 
-    static let defaultServerURL = "http://127.0.0.1:8765"
+    static let defaultServerURL = DEFAULT_HOSTED_SERVER_URL
     private static let allowedLoopbackHosts: Set<String> = ["127.0.0.1", "localhost", "::1", "[::1]"]
 
     /// Returns true if `raw` is a validated loopback URL (http/https on 127.0.0.1, localhost, or ::1).
@@ -318,6 +321,29 @@ final class ProjectsFileWatcher {
 
     func readConfiguredServerURLSync() -> String? {
         return Self.parseConfigServerURL(at: configFileURL)
+    }
+
+    func hasAPITokenSync() -> Bool {
+        return readAPITokenForHandoffSync() != nil
+    }
+
+    /// Reads api_token (or legacy token) from ~/.promptyq/config.json strictly for
+    /// Authorization: Bearer /auth/web-handoff exchange. Never log or place in URLs.
+    func readAPITokenForHandoffSync() -> String? {
+        guard let data = try? Data(contentsOf: configFileURL),
+              let raw = try? JSONSerialization.jsonObject(with: data, options: []),
+              let dict = raw as? [String: Any] else {
+            return nil
+        }
+        for key in ["api_token", "token"] {
+            if let val = dict[key] as? String {
+                let trimmed = val.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    return trimmed
+                }
+            }
+        }
+        return nil
     }
 
     private func cancelSources() {
@@ -678,6 +704,7 @@ final class FloatingMiniPanel: NSPanel {
         hidesOnDeactivate = false
         isOpaque = false
         backgroundColor = .clear
+        appearance = NSAppearance(named: .darkAqua)
         hasShadow = true
         minSize = NSSize(width: 44, height: 120)
         maxSize = NSSize(width: 440, height: 4000)
@@ -742,6 +769,8 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
     private var cliLaunchOverride: ServerURLValidator.LaunchURLOverride?
     private var activeProject: ActiveProjectInfo = ActiveProjectInfo(projectId: nil, projectName: nil)
     private var isMiniLoaded = false
+    private var miniLoadGeneration: UInt64 = 0
+    private var isBootstrappingClient = false
     private var lastAutoStartAttempt: Date?
     private var isAutoStartingLocalServer = false
     private var isFolderPickerOpen = false
@@ -783,8 +812,22 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
         )
 
         setDrawerState(.expanded, animated: true)
-        loadMiniURL()
+        if !ServerURLValidator.isLoopbackURL(serverURL) && !watcher.hasAPITokenSync() {
+            runFirstLaunchBootstrapIfNeeded { [weak self] in
+                self?.loadMiniURL()
+            }
+        } else {
+            loadMiniURL()
+        }
         checkForClientUpdate()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        setDrawerState(.expanded, animated: true)
+        panel?.orderFrontRegardless()
+        panel?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        return true
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -801,10 +844,10 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
 
         let appMenuItem = NSMenuItem()
         mainMenu.addItem(appMenuItem)
-        let appMenu = NSMenu(title: "PromptyQ Mini")
+        let appMenu = NSMenu(title: "PromptyQ")
         appMenu.addItem(
             NSMenuItem(
-                title: "Quit PromptyQ Mini",
+                title: "Quit PromptyQ",
                 action: #selector(NSApplication.terminate(_:)),
                 keyEquivalent: "q"
             )
@@ -892,14 +935,61 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
         return components.url
     }
 
-    // MARK: Status Bar Menu
+    // MARK: Status Bar Menu (Option 1 Q-Aperture Template Icon)
+
+    private static func makeQApertureMenuBarIcon() -> NSImage {
+        let size = NSSize(width: 18, height: 18)
+        let image = NSImage(size: size, flipped: true) { _ in
+            guard let ctx = NSGraphicsContext.current?.cgContext else {
+                return false
+            }
+
+            // 1. Centered geometric Q rounded-square frame
+            let frameRect = NSRect(x: 2.75, y: 2.75, width: 11.5, height: 11.5)
+            let framePath = NSBezierPath(roundedRect: frameRect, xRadius: 3.1, yRadius: 3.1)
+            framePath.lineWidth = 1.9
+            NSColor.black.setStroke()
+            framePath.stroke()
+
+            // 2. Crisp 45° aperture notch carved out of the bottom-right corner
+            ctx.saveGState()
+            ctx.setBlendMode(.clear)
+            ctx.setLineCap(.round)
+            ctx.setLineWidth(3.8)
+            ctx.move(to: CGPoint(x: 10.2, y: 10.2))
+            ctx.addLine(to: CGPoint(x: 15.8, y: 15.8))
+            ctx.strokePath()
+            ctx.restoreGState()
+
+            // 3. 45° calibration cut stroke
+            let cutPath = NSBezierPath()
+            cutPath.lineWidth = 1.85
+            cutPath.lineCapStyle = .round
+            cutPath.move(to: NSPoint(x: 10.6, y: 10.6))
+            cutPath.line(to: NSPoint(x: 15.5, y: 15.5))
+            NSColor.black.setStroke()
+            cutPath.stroke()
+
+            // 4. Subtle center aperture signal dot
+            let dotRect = NSRect(x: 7.1, y: 7.1, width: 2.8, height: 2.8)
+            let dotPath = NSBezierPath(ovalIn: dotRect)
+            NSColor.black.setFill()
+            dotPath.fill()
+
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
 
     private func setupStatusBar() {
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {
-            button.title = "PQ"
-            button.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .bold)
-            button.toolTip = "PromptyQ Mini Sidebar (⌘⇧P)"
+            button.image = Self.makeQApertureMenuBarIcon()
+            button.imagePosition = .imageOnly
+            button.title = ""
+            button.toolTip = "PromptyQ"
+            button.setAccessibilityLabel("PromptyQ")
         }
 
         let menu = NSMenu()
@@ -952,7 +1042,7 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
 
         menu.addItem(.separator())
 
-        let quitItem = NSMenuItem(title: "Quit PromptyQ Mini", action: #selector(menuQuit), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "Quit PromptyQ", action: #selector(menuQuit), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
 
@@ -984,9 +1074,16 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
 
         let blurView = VisualEffectContainerView(frame: NSRect(origin: .zero, size: initialFrame.size))
         blurView.autoresizingMask = [.width, .height]
+        blurView.appearance = NSAppearance(named: .darkAqua)
         blurView.material = .hudWindow
         blurView.blendingMode = .behindWindow
         blurView.state = .active
+        blurView.layer?.backgroundColor = NSColor(
+            srgbRed: 14.0 / 255.0,
+            green: 16.0 / 255.0,
+            blue: 20.0 / 255.0,
+            alpha: 0.96
+        ).cgColor
 
         let dragFrame = NSRect(
             x: 0,
@@ -1013,6 +1110,12 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
         wv.navigationDelegate = self
         wv.uiDelegate = self
         wv.setValue(false, forKey: "drawsBackground")
+        wv.underPageBackgroundColor = NSColor(
+            srgbRed: 14.0 / 255.0,
+            green: 16.0 / 255.0,
+            blue: 20.0 / 255.0,
+            alpha: 1.0
+        )
 
         blurView.addSubview(wv)
         blurView.addSubview(dragHandle)
@@ -1366,10 +1469,172 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
         })
     }
 
+    private static func isValidHandoffCode(_ raw: String) -> Bool {
+        guard !raw.isEmpty, raw.count <= 256 else { return false }
+        for scalar in raw.unicodeScalars {
+            let v = scalar.value
+            let isAlphaNum = (v >= 48 && v <= 57) || (v >= 65 && v <= 90) || (v >= 97 && v <= 122)
+            if !isAlphaNum && v != 45 && v != 95 { // '-' or '_'
+                return false
+            }
+        }
+        return true
+    }
+
     private func loadMiniURL() {
-        guard let url = buildMiniURL() else { return }
+        guard let baseURL = buildMiniURL() else { return }
+        let requestedServer = serverURL
+        miniLoadGeneration &+= 1
+        let generation = miniLoadGeneration
         isMiniLoaded = false
-        webView?.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20))
+
+        // For non-loopback servers with a saved api_token, exchange via POST /auth/web-handoff
+        // (Authorization: Bearer header only; token never enters URLs or logs) so WKWebView
+        // receives an HttpOnly pq_session cookie matching the CLI user_id with zero login prompt.
+        if !ServerURLValidator.isLoopbackURL(requestedServer),
+           let token = watcher.readAPITokenForHandoffSync(),
+           let normalized = ServerURLValidator.normalizedBaseURL(requestedServer),
+           let handoffURL = URL(string: "\(normalized)/auth/web-handoff") {
+            var req = URLRequest(url: handoffURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6.0)
+            req.httpMethod = "POST"
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            req.setValue("promptyq-mini/\(Self.clientVersion)", forHTTPHeaderField: "User-Agent")
+
+            URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+                var finalURL = baseURL
+                if error == nil,
+                   let http = response as? HTTPURLResponse,
+                   (200...299).contains(http.statusCode),
+                   let data = data,
+                   let raw = try? JSONSerialization.jsonObject(with: data, options: []),
+                   let dict = raw as? [String: Any],
+                   let codeRaw = dict["code"] as? String {
+                    let code = codeRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if Self.isValidHandoffCode(code),
+                       var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) {
+                        comps.fragment = "handoff=\(code)"
+                        if let handoffTarget = comps.url {
+                            finalURL = handoffTarget
+                        }
+                    }
+                }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self,
+                          self.miniLoadGeneration == generation,
+                          self.serverURL == requestedServer else {
+                        return
+                    }
+                    self.webView?.load(
+                        URLRequest(url: finalURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+                    )
+                }
+            }.resume()
+            return
+        }
+
+        webView?.load(URLRequest(url: baseURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20))
+    }
+
+    // MARK: 1-Click .dmg First-Launch Bootstrap (Zero Terminal Required)
+
+    private static func findBundledBootstrapScript() -> (scriptURL: URL, clientRoot: URL)? {
+        guard let resURL = Bundle.main.resourceURL else { return nil }
+        let clientRoot = resURL.appendingPathComponent("client", isDirectory: true)
+        let candidates = [
+            clientRoot.appendingPathComponent("bootstrap_app.py", isDirectory: false),
+            clientRoot.appendingPathComponent("promptyq_client/bootstrap_app.py", isDirectory: false)
+        ]
+        let fm = FileManager.default
+        for cand in candidates {
+            if fm.isReadableFile(atPath: cand.path) {
+                return (scriptURL: cand, clientRoot: clientRoot)
+            }
+        }
+        return nil
+    }
+
+    private static func findPython3Path() -> String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let candidates = [
+            "\(home)/.promptyq/venv/bin/python",
+            "/opt/homebrew/bin/python3",
+            "/usr/local/bin/python3",
+            "/Library/Frameworks/Python.framework/Versions/Current/bin/python3",
+            "/usr/bin/python3"
+        ]
+        let fm = FileManager.default
+        for path in candidates {
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: path, isDirectory: &isDir),
+               !isDir.boolValue,
+               fm.isExecutableFile(atPath: path) {
+                return path
+            }
+        }
+        return nil
+    }
+
+    private func runFirstLaunchBootstrapIfNeeded(completion: @escaping () -> Void) {
+        guard !isBootstrappingClient else {
+            completion()
+            return
+        }
+        guard !ServerURLValidator.isLoopbackURL(serverURL), !watcher.hasAPITokenSync() else {
+            completion()
+            return
+        }
+        let targetServer = serverURL
+        isBootstrappingClient = true
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            defer {
+                DispatchQueue.main.async { [weak self] in
+                    self?.isBootstrappingClient = false
+                    completion()
+                }
+            }
+
+            let process = Process()
+            if let bundled = Self.findBundledBootstrapScript(),
+               let pythonPath = Self.findPython3Path() {
+                process.executableURL = URL(fileURLWithPath: pythonPath)
+                process.arguments = [bundled.scriptURL.path, "--server", targetServer, "--method", "dmg"]
+                var env = ProcessInfo.processInfo.environment
+                if let existingPyPath = env["PYTHONPATH"], !existingPyPath.isEmpty {
+                    env["PYTHONPATH"] = "\(bundled.clientRoot.path):\(existingPyPath)"
+                } else {
+                    env["PYTHONPATH"] = bundled.clientRoot.path
+                }
+                process.environment = env
+            } else if let pqPath = Self.findExecutablePQPath() {
+                process.executableURL = URL(fileURLWithPath: pqPath)
+                process.arguments = ["init", "--server", targetServer]
+            } else {
+                return
+            }
+
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+
+            let exitSemaphore = DispatchSemaphore(value: 0)
+            process.terminationHandler = { _ in
+                exitSemaphore.signal()
+            }
+
+            do {
+                try process.run()
+            } catch {
+                process.terminationHandler = nil
+                return
+            }
+
+            let waitResult = exitSemaphore.wait(timeout: .now() + 12.0)
+            if waitResult != .success && process.isRunning {
+                process.terminate()
+            }
+        }
     }
 
     private func syncProjectIntoWebView() {
@@ -1764,8 +2029,8 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
     @objc private func menuLaunchAtLoginInfo() {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
-        alert.messageText = "Launch PromptyQ Mini at Login"
-        alert.informativeText = "1. Drag PromptyQ Mini.app into your /Applications folder.\n2. Open System Settings → General → Login Items.\n3. Click '+' under 'Open at Login' and select PromptyQ Mini.app."
+        alert.messageText = "Launch PromptyQ at Login"
+        alert.informativeText = "1. Drag PromptyQ.app into your /Applications folder.\n2. Open System Settings → General → Login Items.\n3. Click '+' under 'Open at Login' and select PromptyQ.app."
         alert.alertStyle = .informational
         alert.addButton(withTitle: "OK")
         alert.runModal()

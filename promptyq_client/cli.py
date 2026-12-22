@@ -10,10 +10,12 @@ import argparse
 import getpass
 import json
 import os
+import platform
 import re
 import stat
 import subprocess
 import sys
+import uuid
 import webbrowser
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -25,6 +27,9 @@ from . import __version__
 from .git_snapshot import project_identity
 from .pq_hooks import (
     AGENT_HOOK_EVENTS,
+    DEFAULT_HOSTED_SERVER_URL,
+    DEFAULT_SERVER_URL,
+    _is_loopback_url,
     check_claude_statusline,
     check_hooks_installed,
     check_skills_installed,
@@ -59,6 +64,8 @@ from .pq_tailer import TailerOffsetDB, default_offsets_db_path, tail_once, tail_
 PUBLIC_REPO_URL = "https://github.com/Fender2003/promptyq"
 DEFAULT_RELEASE_URL = f"{PUBLIC_REPO_URL}/releases"
 INSTALL_ONELINER = "curl -fsSL https://raw.githubusercontent.com/Fender2003/promptyq/main/install.sh | bash"
+LOCAL_SERVER_URL = DEFAULT_SERVER_URL
+_SENSITIVE_CONFIG_KEYS = {"token", "api_token"}
 
 _SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-[A-Za-z0-9._-]+)?(?:\+[A-Za-z0-9._-]+)?$")
 
@@ -199,6 +206,7 @@ def _http_get_json(
     *,
     timeout: float = 3.0,
     token: Optional[str] = None,
+    extra_headers: Optional[Dict[str, str]] = None,
 ) -> Tuple[int, Optional[Dict[str, Any]], Optional[str]]:
     """Perform a safe HTTPS-or-loopback GET and parse a JSON object response."""
     if not is_safe_endpoint(url):
@@ -207,6 +215,10 @@ def _http_get_json(
         "Accept": "application/json",
         "User-Agent": f"promptyq-client/{__version__}",
     }
+    if not is_telemetry_enabled():
+        headers["DNT"] = "1"
+    if extra_headers:
+        headers.update(extra_headers)
     if token:
         headers["Authorization"] = f"Bearer {token}"
     req = Request(url, headers=headers, method="GET")
@@ -228,6 +240,156 @@ def _http_get_json(
         return 0, None, str(reason)
     except (OSError, TimeoutError) as exc:
         return 0, None, str(exc)
+
+
+def _http_post_json(
+    url: str,
+    payload: Dict[str, Any],
+    *,
+    timeout: float = 5.0,
+    token: Optional[str] = None,
+    extra_headers: Optional[Dict[str, str]] = None,
+) -> Tuple[int, Optional[Dict[str, Any]], Optional[str]]:
+    """Perform a safe HTTPS-or-loopback JSON POST and parse a JSON object response."""
+    if not is_safe_endpoint(url):
+        return 0, None, f"refusing insecure remote HTTP URL '{url}' (use https:// or localhost)"
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": f"promptyq-client/{__version__}",
+    }
+    if not is_telemetry_enabled():
+        headers["DNT"] = "1"
+    if extra_headers:
+        headers.update(extra_headers)
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    raw_body = json.dumps(payload).encode("utf-8")
+    req = Request(url, data=raw_body, headers=headers, method="POST")
+    try:
+        with urlopen(req, timeout=timeout) as resp:
+            status = int(getattr(resp, "status", 200))
+            body = resp.read().decode("utf-8", errors="replace")
+            if not body.strip():
+                return status, {}, None
+            try:
+                parsed = json.loads(body)
+                return status, parsed if isinstance(parsed, dict) else {"data": parsed}, None
+            except json.JSONDecodeError:
+                return status, {"raw": body[:200]}, None
+    except HTTPError as exc:
+        return int(exc.code), None, f"HTTP {exc.code}"
+    except URLError as exc:
+        reason = getattr(exc, "reason", exc)
+        return 0, None, str(reason)
+    except (OSError, TimeoutError) as exc:
+        return 0, None, str(exc)
+
+
+def is_telemetry_enabled(cfg: Optional[Dict[str, Any]] = None) -> bool:
+    """Return False if opted out via PROMPTYQ_TELEMETRY=0 or ~/.promptyq/config.json telemetry=false."""
+    env_val = os.environ.get("PROMPTYQ_TELEMETRY")
+    if env_val is not None:
+        norm = env_val.strip().lower()
+        if norm in {"0", "false", "no", "off"}:
+            return False
+        if norm in {"1", "true", "yes", "on"}:
+            return True
+    conf = cfg if cfg is not None else load_config()
+    return conf.get("telemetry") is not False
+
+
+def ensure_anonymous_auth(
+    server_url: str,
+    cfg: Dict[str, Any],
+    install_method: str = "cli",
+    *,
+    timeout: float = 4.0,
+    save: bool = True,
+    config_file: str | Path | None = None,
+) -> Dict[str, Any]:
+    """Mint a zero-signup anonymous device token for non-loopback HTTPS servers when no token exists.
+
+    Respects GDPR opt-out (`PROMPTYQ_TELEMETRY=0` or `cfg['telemetry'] is False`) by omitting
+    telemetry metadata fields (`install_method`, `client_version`, `os`) and sending `DNT: 1`
+    when disabled. Never raises on network errors so `pq init` and first-launch bootstrap remain failsafe.
+    """
+    base = (server_url or "").strip().rstrip("/")
+    parsed = urlparse(base)
+    if parsed.scheme != "https" or not parsed.netloc or _is_loopback_url(base):
+        return {"status": "skipped_local", "authenticated": bool(cfg.get("api_token") or cfg.get("token"))}
+
+    existing_tok = str(cfg.get("api_token") or cfg.get("token") or "").strip()
+    if existing_tok:
+        return {
+            "status": "existing",
+            "authenticated": True,
+            "device_id": cfg.get("device_id"),
+        }
+
+    device_id = str(cfg.get("device_id") or "").strip()
+    if not device_id:
+        device_id = uuid.uuid4().hex
+        cfg["device_id"] = device_id
+
+    telemetry_on = is_telemetry_enabled(cfg)
+    req_payload: Dict[str, Any] = {
+        "device_id": device_id,
+        "set_cookie": False,
+    }
+    post_headers: Optional[Dict[str, str]] = None
+    if telemetry_on:
+        req_payload["install_method"] = str(install_method or "cli")
+        req_payload["client_version"] = __version__
+        req_payload["os"] = platform.system().lower()
+    else:
+        post_headers = {"DNT": "1"}
+
+    if post_headers:
+        try:
+            status, data, err = _http_post_json(
+                f"{base}/api/v3/auth/anonymous",
+                req_payload,
+                timeout=timeout,
+                extra_headers=post_headers,
+            )
+        except TypeError:
+            status, data, err = _http_post_json(
+                f"{base}/api/v3/auth/anonymous",
+                req_payload,
+                timeout=timeout,
+            )
+    else:
+        status, data, err = _http_post_json(
+            f"{base}/api/v3/auth/anonymous",
+            req_payload,
+            timeout=timeout,
+        )
+    if err is None and (200 <= status < 300) and isinstance(data, dict):
+        tok = str(data.get("token") or data.get("api_token") or "").strip()
+        if tok:
+            cfg["api_token"] = tok
+            if data.get("user_id") and not cfg.get("user_id"):
+                cfg["user_id"] = str(data["user_id"])
+            if save:
+                save_config(cfg, path=config_file)
+            return {
+                "status": "provisioned",
+                "authenticated": True,
+                "device_id": device_id,
+                "user_id": data.get("user_id"),
+                "telemetry_sent": telemetry_on,
+            }
+
+    if save:
+        save_config(cfg, path=config_file)
+    return {
+        "status": "offline_skipped",
+        "authenticated": False,
+        "device_id": device_id,
+        "telemetry_sent": telemetry_on,
+        "error": err or f"HTTP {status}",
+    }
 
 
 def check_server_health(
@@ -318,6 +480,9 @@ def _find_macos_mini_app() -> Optional[Path]:
     if sys.platform != "darwin":
         return None
     candidates = [
+        Path.home() / "Applications" / "PromptyQ.app",
+        Path("/Applications/PromptyQ.app"),
+        promptyq_home() / "app" / "macos-mini" / "dist" / "PromptyQ.app",
         Path.home() / "Applications" / "PromptyQ Mini.app",
         Path("/Applications/PromptyQ Mini.app"),
         promptyq_home() / "app" / "macos-mini" / "dist" / "PromptyQ Mini.app",
@@ -341,7 +506,14 @@ def _cmd_init(args: argparse.Namespace, st: _Style) -> int:
 
     home_dir = Path(args.home_dir).expanduser() if args.home_dir else None
     cfg = load_config()
-    server_url = (args.server or "").strip().rstrip("/") if args.server else resolve_server_url(cfg)
+    if getattr(args, "local", False):
+        server_url = LOCAL_SERVER_URL
+    elif args.server:
+        server_url = args.server.strip().rstrip("/")
+    else:
+        env_url = (os.environ.get("PROMPTYQ_SERVER_URL") or os.environ.get("PROMPTIQ_BACKEND_URL") or "").strip().rstrip("/")
+        saved_url = str(cfg.get("server_url") or "").strip().rstrip("/")
+        server_url = env_url or saved_url or DEFAULT_HOSTED_SERVER_URL
     if not is_safe_endpoint(server_url):
         print(
             st.red(f"error: refusing insecure remote HTTP URL '{server_url}'. Use https:// or http://127.0.0.1."),
@@ -365,9 +537,11 @@ def _cmd_init(args: argparse.Namespace, st: _Style) -> int:
         print(f"{st.green('✓')} Removed PromptyQ hooks and managed skills for: {', '.join(agents)}")
         return 0
 
+    anon_auth: Dict[str, Any] = {"status": "dry_run", "authenticated": bool(resolve_token(cfg))}
     if not args.dry_run:
         cfg["server_url"] = server_url
         save_config(cfg)
+        anon_auth = ensure_anonymous_auth(server_url, cfg, install_method="cli", save=True)
         ensure_projects_registry(opt_in_only=True, home_dir=home_dir)
 
     hooks_res = install_hooks(agents, home_dir=home_dir, dry_run=bool(args.dry_run))
@@ -382,6 +556,7 @@ def _cmd_init(args: argparse.Namespace, st: _Style) -> int:
         "action": "init",
         "client_version": __version__,
         "server_url": server_url,
+        "anonymous_auth": anon_auth,
         "config_path": str(config_path()),
         "registry_path": str(projects_registry_path(home_dir)),
         "hooks": hooks_res,
@@ -433,6 +608,7 @@ def _cmd_login(args: argparse.Namespace, st: _Style) -> int:
     cfg["server_url"] = server_url
     if token:
         cfg["token"] = token
+        cfg["api_token"] = token
     saved_path = save_config(cfg)
 
     payload = {
@@ -927,8 +1103,10 @@ def _cmd_config(args: argparse.Namespace, st: _Style) -> int:
 
     if action == "show":
         safe_cfg = dict(cfg)
-        if "token" in safe_cfg and not args.reveal:
-            safe_cfg["token"] = _mask_token(str(safe_cfg["token"]))
+        if not args.reveal:
+            for secret_key in _SENSITIVE_CONFIG_KEYS:
+                if secret_key in safe_cfg:
+                    safe_cfg[secret_key] = _mask_token(str(safe_cfg[secret_key]))
         payload = {"path": str(config_path()), "mode": _file_mode_octal(config_path()), "config": safe_cfg}
         if args.json:
             print(json.dumps(payload, indent=2, sort_keys=True))
@@ -946,7 +1124,7 @@ def _cmd_config(args: argparse.Namespace, st: _Style) -> int:
             print(st.red("error: `pq config get` requires a key"), file=sys.stderr)
             return 2
         val = cfg.get(args.key)
-        if args.key == "token" and isinstance(val, str) and not args.reveal:
+        if args.key in _SENSITIVE_CONFIG_KEYS and isinstance(val, str) and not args.reveal:
             val = _mask_token(val)
         if args.json:
             print(json.dumps({"key": args.key, "value": val}, indent=2, sort_keys=True))
@@ -993,7 +1171,7 @@ def _cmd_config(args: argparse.Namespace, st: _Style) -> int:
             raw_val = raw_val.lower() == "true"
         cfg[key] = raw_val
         saved = save_config(cfg)
-        display_val = _mask_token(str(raw_val)) if key == "token" else raw_val
+        display_val = _mask_token(str(raw_val)) if key in _SENSITIVE_CONFIG_KEYS else raw_val
         if args.json:
             print(json.dumps({"action": "set", "key": key, "value": display_val, "path": str(saved)}, indent=2, sort_keys=True))
             return 0
@@ -1015,6 +1193,66 @@ def _cmd_config(args: argparse.Namespace, st: _Style) -> int:
 
     print(st.red(f"error: unknown config action '{action}'"), file=sys.stderr)
     return 2
+
+
+def _cmd_telemetry(args: argparse.Namespace, st: _Style) -> int:
+    cfg = load_config()
+    action = (args.telemetry_action or "status").strip().lower()
+    env_override = os.environ.get("PROMPTYQ_TELEMETRY")
+
+    if action == "on":
+        cfg["telemetry"] = True
+        saved = save_config(cfg)
+        effective = is_telemetry_enabled(cfg)
+        payload = {
+            "action": "on",
+            "telemetry": True,
+            "effective_enabled": effective,
+            "env_override": env_override,
+            "config_path": str(saved),
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2, sort_keys=True))
+            return 0
+        print(f"{st.green('✓')} Telemetry enabled in {saved}")
+        if env_override is not None and not effective:
+            print(st.yellow(f"  Note: PROMPTYQ_TELEMETRY={env_override} currently overrides this setting."))
+        return 0
+
+    if action == "off":
+        cfg["telemetry"] = False
+        saved = save_config(cfg)
+        effective = is_telemetry_enabled(cfg)
+        payload = {
+            "action": "off",
+            "telemetry": False,
+            "effective_enabled": effective,
+            "env_override": env_override,
+            "config_path": str(saved),
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2, sort_keys=True))
+            return 0
+        print(f"{st.green('✓')} Telemetry disabled (GDPR opt-out saved in {saved})")
+        return 0
+
+    effective = is_telemetry_enabled(cfg)
+    payload = {
+        "action": "status",
+        "telemetry": cfg.get("telemetry", True),
+        "effective_enabled": effective,
+        "env_override": env_override,
+        "config_path": str(config_path()),
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0
+    state_label = st.green("on") if effective else st.yellow("off")
+    print(f"Telemetry: {state_label}")
+    if env_override is not None:
+        print(f"  PROMPTYQ_TELEMETRY={env_override}")
+    print(f"  Config: {config_path()}")
+    return 0
 
 
 def _cmd_doctor(args: argparse.Namespace, st: _Style) -> int:
@@ -1103,7 +1341,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     # pq init
     p_init = sub.add_parser("init", help="Install agent hooks, skills, statusline, and save server URL.")
-    p_init.add_argument("--server", default=None, help="PromptyQ server URL (https://... or http://127.0.0.1:8765).")
+    p_init.add_argument(
+        "--server",
+        default=None,
+        help=f"PromptyQ server URL (default: {DEFAULT_HOSTED_SERVER_URL}).",
+    )
+    p_init.add_argument(
+        "--local",
+        action="store_true",
+        help=f"Use local loopback server ({LOCAL_SERVER_URL}) instead of hosted default.",
+    )
     p_init.add_argument("--agents", default="claude,codex,gemini", help="Comma-separated agents (claude,codex,gemini).")
     p_init.add_argument("--no-skills", action="store_true", help="Skip installing /pq slash commands/skills.")
     p_init.add_argument("--no-statusline", action="store_true", help="Skip installing Claude Code statusLine.")
@@ -1225,6 +1472,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_cfg.add_argument("--reveal", action="store_true", help="Show unmasked token value.")
     p_cfg.add_argument("--json", action="store_true", help="Emit JSON output.")
     p_cfg.set_defaults(handler=_cmd_config)
+
+    # pq telemetry
+    p_tel = sub.add_parser("telemetry", help="Show or toggle optional install/client telemetry (GDPR opt-out).")
+    p_tel.add_argument("telemetry_action", nargs="?", default="status", choices=("on", "off", "status"))
+    p_tel.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_tel.set_defaults(handler=_cmd_telemetry)
 
     # pq doctor
     p_doc = sub.add_parser("doctor", help="Run local diagnostics (hooks, server, spool, git identity).")

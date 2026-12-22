@@ -607,3 +607,370 @@ def test_cli_init_login_config_mini_doctor(
     # Cleanup hooks check via install_hooks idempotency
     res = install_hooks(["claude"], home_dir=isolated_env)
     assert res["claude"]["added"] == 0
+
+
+# --------------------------------------------------------------------------------------
+# 7. Zero-Signup Anonymous Auth, `--local`, GDPR Telemetry Opt-Out & DMG Bootstrap
+# --------------------------------------------------------------------------------------
+
+def test_zero_signup_anonymous_auth_telemetry_opt_out_and_local_flag(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from promptyq_client import bootstrap_app
+    from promptyq_client.pq_hooks import load_config, resolve_token
+
+    orig_post = cli._http_post_json
+    posted: List[Dict[str, Any]] = []
+
+    def _fake_post(
+        url: str,
+        payload: Dict[str, Any],
+        *,
+        timeout: float = 5.0,
+        token: str | None = None,
+        extra_headers: Dict[str, str] | None = None,
+    ):
+        posted.append({"url": url, "payload": dict(payload), "headers": dict(extra_headers or {})})
+        return 200, {"token": "pq_anon_secret_token_987654", "user_id": "anon_user_1"}, None
+
+    monkeypatch.setattr(cli, "_http_post_json", _fake_post)
+    monkeypatch.delenv("PROMPTYQ_TELEMETRY", raising=False)
+
+    # Default `pq init` points to the hosted beta server and mints an anonymous token
+    rc = cli.main(["init", "--home-dir", str(isolated_env), "--json"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["server_url"] == cli.DEFAULT_HOSTED_SERVER_URL
+    assert out["anonymous_auth"]["status"] == "provisioned"
+    assert "pq_anon_secret_token_987654" not in json.dumps(out)
+    assert len(posted) == 1
+    assert posted[0]["url"] == f"{cli.DEFAULT_HOSTED_SERVER_URL}/api/v3/auth/anonymous"
+    assert posted[0]["payload"]["set_cookie"] is False
+    assert posted[0]["payload"]["install_method"] == "cli"
+    assert posted[0]["payload"]["client_version"] == __version__
+    assert "os" in posted[0]["payload"]
+    assert resolve_token() == "pq_anon_secret_token_987654"
+
+    # `pq config show` masks api_token
+    assert cli.main(["config", "show", "--json"]) == 0
+    cfg_out = json.loads(capsys.readouterr().out)
+    assert "pq_anon_secret_token_987654" not in json.dumps(cfg_out)
+
+    # GDPR opt-out via `pq telemetry off` omits telemetry fields on anonymous bootstrap
+    assert cli.main(["telemetry", "off", "--json"]) == 0
+    tel_off = json.loads(capsys.readouterr().out)
+    assert tel_off["effective_enabled"] is False
+
+    posted.clear()
+    cfg_fresh: Dict[str, Any] = {"telemetry": False}
+    res_no_tel = cli.ensure_anonymous_auth(
+        "https://promptyq.example.com",
+        cfg_fresh,
+        install_method="dmg",
+        save=False,
+    )
+    assert res_no_tel["status"] == "provisioned"
+    assert res_no_tel["telemetry_sent"] is False
+    assert "install_method" not in posted[0]["payload"]
+    assert "client_version" not in posted[0]["payload"]
+    assert "os" not in posted[0]["payload"]
+    assert posted[0]["payload"]["set_cookie"] is False
+    assert posted[0]["headers"].get("DNT") == "1"
+
+    # Wire-level check: `_http_get_json` & `_http_post_json` attach `DNT: 1` when opted out
+    captured_reqs: List[Any] = []
+
+    class _FakeResp:
+        status = 200
+
+        def read(self) -> bytes:
+            return b'{"latest_version": "3.3.0", "token": "tok_wire"}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def _fake_urlopen(req, timeout=3.0):
+        captured_reqs.append(req)
+        return _FakeResp()
+
+    monkeypatch.setattr(cli, "urlopen", _fake_urlopen)
+    monkeypatch.setenv("PROMPTYQ_TELEMETRY", "0")
+    cli.check_client_version("https://promptyq.example.com")
+    orig_post("https://promptyq.example.com/api/v3/auth/anonymous", {"device_id": "d1"})
+    assert len(captured_reqs) == 2
+    assert captured_reqs[0].get_header("Dnt") == "1"
+    assert captured_reqs[1].get_header("Dnt") == "1"
+
+    captured_reqs.clear()
+    monkeypatch.setenv("PROMPTYQ_TELEMETRY", "1")
+    cli.check_client_version("https://promptyq.example.com")
+    orig_post("https://promptyq.example.com/api/v3/auth/anonymous", {"device_id": "d1"}, extra_headers={"DNT": "1"})
+    assert len(captured_reqs) == 2
+    assert captured_reqs[0].get_header("Dnt") is None
+    assert captured_reqs[1].get_header("Dnt") == "1"
+
+    # Env override PROMPTYQ_TELEMETRY=0 also disables telemetry even if config says on
+    assert cli.main(["telemetry", "on", "--json"]) == 0
+    capsys.readouterr()
+    monkeypatch.setenv("PROMPTYQ_TELEMETRY", "0")
+    assert cli.main(["telemetry", "status", "--json"]) == 0
+    tel_env = json.loads(capsys.readouterr().out)
+    assert tel_env["effective_enabled"] is False
+
+    # `pq init --local` selects loopback 127.0.0.1:8765 without calling anonymous auth
+    posted.clear()
+    rc_loc = cli.main(["init", "--local", "--home-dir", str(isolated_env), "--json"])
+    assert rc_loc == 0
+    loc_out = json.loads(capsys.readouterr().out)
+    assert loc_out["server_url"] == "http://127.0.0.1:8765"
+    assert loc_out["anonymous_auth"]["status"] == "skipped_local"
+    assert posted == []
+
+    # `bootstrap_app.run_bootstrap` isolates config/shims/hooks strictly inside `home_dir`
+    monkeypatch.delenv("PROMPTYQ_TELEMETRY", raising=False)
+    other_home = isolated_env.parent / "bootstrap_isolated_home"
+    other_home.mkdir(parents=True)
+    res_boot = bootstrap_app.run_bootstrap(
+        server_url="https://promptyq.example.com",
+        install_method="dmg",
+        home_dir=other_home,
+        start_tailer=False,
+    )
+    assert res_boot["anonymous_auth"]["status"] == "provisioned"
+    assert posted[0]["payload"]["install_method"] == "dmg"
+    assert (other_home / ".local" / "bin" / "pq").is_file()
+    isolated_cfg = load_config(other_home / ".promptyq" / "config.json")
+    assert isolated_cfg.get("api_token") == "pq_anon_secret_token_987654"
+    assert isolated_cfg.get("server_url") == "https://promptyq.example.com"
+
+
+def _parse_icns_chunks(raw: bytes) -> Dict[bytes, bytes]:
+    assert raw[:4] == b"icns", "missing icns magic header"
+    total_len = struct.unpack(">I", raw[4:8])[0]
+    assert total_len == len(raw), f"icns header length {total_len} != actual {len(raw)}"
+    pos = 8
+    chunks: Dict[bytes, bytes] = {}
+    while pos < len(raw):
+        ctype = raw[pos : pos + 4]
+        clen = struct.unpack(">I", raw[pos + 4 : pos + 8])[0]
+        assert clen >= 8 and pos + clen <= len(raw)
+        chunks[ctype] = raw[pos + 8 : pos + clen]
+        pos += clen
+    return chunks
+
+
+def _png_dimensions(png_bytes: bytes) -> tuple[int, int]:
+    assert png_bytes[:8] == b"\x89PNG\r\n\x1a\n", "invalid PNG signature"
+    assert png_bytes[12:16] == b"IHDR", "missing IHDR chunk"
+    w, h = struct.unpack(">II", png_bytes[16:24])
+    return w, h
+
+
+def test_generate_app_icon_produces_valid_icns_and_png(tmp_path: Path) -> None:
+    import importlib.util
+
+    repo_root = Path(__file__).resolve().parent.parent
+    script_path = repo_root / "scripts" / "generate_app_icon.py"
+    assert script_path.is_file()
+
+    spec = importlib.util.spec_from_file_location("generate_app_icon", script_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    out_icns = tmp_path / "TestIcon.icns"
+    out_png = tmp_path / "TestIcon.png"
+    rc = mod.main(["--out", str(out_icns), "--png", str(out_png), "--size", "64"])
+    assert rc == 0
+    assert out_icns.is_file() and out_png.is_file()
+
+    expected_chunks = [
+        (b"icp4", 16),
+        (b"icp5", 32),
+        (b"icp6", 64),
+        (b"ic07", 128),
+        (b"ic08", 256),
+        (b"ic09", 512),
+        (b"ic10", 1024),
+    ]
+    chunks = _parse_icns_chunks(out_icns.read_bytes())
+    assert set(chunks.keys()) == {c for c, _ in expected_chunks}
+    for ctype, dim in expected_chunks:
+        assert _png_dimensions(chunks[ctype]) == (dim, dim), ctype
+
+    assert _png_dimensions(out_png.read_bytes()) == (64, 64)
+
+    # Also verify the checked-in macos-mini/AppIcon.icns matches the valid 7-chunk .icns structure
+    shipped_icns = repo_root / "macos-mini" / "AppIcon.icns"
+    assert shipped_icns.is_file()
+    shipped_chunks = _parse_icns_chunks(shipped_icns.read_bytes())
+    assert set(shipped_chunks.keys()) == {c for c, _ in expected_chunks}
+    for ctype, dim in expected_chunks:
+        assert _png_dimensions(shipped_chunks[ctype]) == (dim, dim), ctype
+
+
+def test_bootstrap_app_online_idempotent_and_offline_fallback(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from promptyq_client import bootstrap_app
+    from promptyq_client.pq_hooks import check_hooks_installed, config_path, load_config
+
+    calls: List[Dict[str, Any]] = []
+
+    def _mock_post_ok(url: str, payload: Dict[str, Any], *, timeout: float = 5.0, token: str | None = None):
+        calls.append({"url": url, "payload": dict(payload)})
+        return 200, {"token": "pq_boot_anon_token_112233", "user_id": "anon_boot_1"}, None
+
+    monkeypatch.setattr(cli, "_http_post_json", _mock_post_ok)
+    monkeypatch.delenv("PROMPTYQ_TELEMETRY", raising=False)
+
+    # 1) Online bootstrap via main CLI entry point provisions config, device_id, api_token, shims, and hooks
+    rc = bootstrap_app.main(
+        ["--server", "https://promptyq.example.com", "--method", "dmg", "--home-dir", str(isolated_env), "--no-tailer"]
+    )
+    assert rc == 0
+    assert len(calls) == 1
+    assert calls[0]["url"] == "https://promptyq.example.com/api/v3/auth/anonymous"
+    assert calls[0]["payload"]["install_method"] == "dmg"
+    assert calls[0]["payload"]["set_cookie"] is False
+
+    cfg = load_config()
+    assert cfg.get("server_url") == "https://promptyq.example.com"
+    assert cfg.get("api_token") == "pq_boot_anon_token_112233"
+    assert isinstance(cfg.get("device_id"), str) and len(cfg["device_id"]) >= 8
+    assert stat.S_IMODE(config_path().stat().st_mode) == 0o600
+    assert (isolated_env / ".promptyq" / "bin" / "pq").is_file()
+    assert (isolated_env / ".local" / "bin" / "pq").is_file()
+    assert projects_registry_path(isolated_env).is_file()
+    hooks_state = check_hooks_installed(home_dir=isolated_env)
+    assert hooks_state["claude"]["installed"] is True
+    assert hooks_state["codex"]["installed"] is True
+    assert hooks_state["gemini"]["installed"] is True
+
+    # 2) Second run is idempotent and does not re-POST once api_token is stored
+    res2 = bootstrap_app.run_bootstrap(
+        server_url="https://promptyq.example.com",
+        install_method="dmg",
+        home_dir=isolated_env,
+        start_tailer=False,
+    )
+    assert res2["anonymous_auth"]["status"] == "existing"
+    assert len(calls) == 1
+
+    # 3) Offline fallback: network errors & unexpected exceptions must NOT crash bootstrap
+    config_path().unlink(missing_ok=True)
+    monkeypatch.setattr(
+        cli,
+        "_http_post_json",
+        lambda url, payload, *, timeout=5.0, token=None: (0, None, "network unreachable"),
+    )
+    res_off = bootstrap_app.run_bootstrap(
+        server_url="https://promptyq.example.com",
+        install_method="dmg",
+        home_dir=isolated_env,
+        start_tailer=False,
+    )
+    assert res_off["anonymous_auth"]["authenticated"] is False
+    cfg_off = load_config()
+    assert cfg_off.get("server_url") == "https://promptyq.example.com"
+    assert isinstance(cfg_off.get("device_id"), str) and len(cfg_off["device_id"]) >= 8
+    assert not cfg_off.get("api_token")
+
+    # Even if _http_post_json raises outright, bootstrap_app.main exits 0 cleanly
+    def _boom(*args, **kwargs):
+        raise RuntimeError("simulated offline crash")
+
+    monkeypatch.setattr(cli, "_http_post_json", _boom)
+    assert bootstrap_app.main(["--server", "https://promptyq.example.com", "--home-dir", str(isolated_env), "--no-tailer"]) == 0
+
+
+def test_telemetry_cli_subcommands_and_env_override(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.delenv("PROMPTYQ_TELEMETRY", raising=False)
+
+    # Default status is enabled
+    assert cli.main(["telemetry", "status", "--json"]) == 0
+    s0 = json.loads(capsys.readouterr().out)
+    assert s0["action"] == "status"
+    assert s0["effective_enabled"] is True
+
+    # `pq telemetry off` persists opt-out
+    assert cli.main(["telemetry", "off"]) == 0
+    out_off = capsys.readouterr().out
+    assert "disabled" in out_off.lower()
+    assert cli.main(["telemetry", "status", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["effective_enabled"] is False
+
+    # `pq telemetry on` re-enables
+    assert cli.main(["telemetry", "on"]) == 0
+    out_on = capsys.readouterr().out
+    assert "enabled" in out_on.lower()
+    assert cli.main(["telemetry", "status", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["effective_enabled"] is True
+
+    # PROMPTYQ_TELEMETRY=0 overrides config=on and strips telemetry metadata from ensure_anonymous_auth
+    posted: List[Dict[str, Any]] = []
+    monkeypatch.setattr(
+        cli,
+        "_http_post_json",
+        lambda url, payload, *, timeout=5.0, token=None: (
+            posted.append(dict(payload)) or (200, {"token": "pq_tok_env_0", "user_id": "anon_env_0"}, None)
+        ),
+    )
+    monkeypatch.setenv("PROMPTYQ_TELEMETRY", "0")
+    assert cli.main(["telemetry", "status", "--json"]) == 0
+    s_env = json.loads(capsys.readouterr().out)
+    assert s_env["effective_enabled"] is False
+    assert s_env["env_override"] == "0"
+
+    res = cli.ensure_anonymous_auth("https://promptyq.example.com", {}, install_method="cli", save=False)
+    assert res["status"] == "provisioned"
+    assert res["telemetry_sent"] is False
+    assert len(posted) == 1
+    assert set(posted[0].keys()) == {"device_id", "set_cookie"}
+
+
+def test_pq_init_default_hosted_url_vs_local_flag(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    posted_urls: List[str] = []
+    monkeypatch.setattr(
+        cli,
+        "_http_post_json",
+        lambda url, payload, *, timeout=5.0, token=None: (
+            posted_urls.append(url) or (200, {"token": "pq_tok_hosted", "user_id": "anon_hosted"}, None)
+        ),
+    )
+
+    # Default `pq init` targets the hosted beta server
+    assert cli.DEFAULT_HOSTED_SERVER_URL == "https://v3.92-5-14-65.sslip.io"
+    assert cli.main(["init", "--home-dir", str(isolated_env), "--json"]) == 0
+    hosted = json.loads(capsys.readouterr().out)
+    assert hosted["server_url"] == "https://v3.92-5-14-65.sslip.io"
+    assert hosted["anonymous_auth"]["status"] == "provisioned"
+    assert posted_urls == ["https://v3.92-5-14-65.sslip.io/api/v3/auth/anonymous"]
+
+    # `pq init --local` switches to loopback 127.0.0.1:8765 and skips anonymous auth
+    posted_urls.clear()
+    assert cli.main(["init", "--local", "--home-dir", str(isolated_env), "--json"]) == 0
+    local = json.loads(capsys.readouterr().out)
+    assert local["server_url"] == "http://127.0.0.1:8765"
+    assert local["anonymous_auth"]["status"] == "skipped_local"
+    assert posted_urls == []
+
+    # Insecure remote plain HTTP URL is refused
+    assert cli.main(["init", "--server", "http://remote.example.com", "--home-dir", str(isolated_env)]) == 2
+    capsys.readouterr()
+
+

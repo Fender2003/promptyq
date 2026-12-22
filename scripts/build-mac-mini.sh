@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Build PromptyQ Mini.app (native Swift/AppKit/WKWebView floating collapsible sidebar, ~2 MB)
+# Build PromptyQ.app (native Swift/AppKit/WKWebView floating collapsible side panel, ~2 MB)
 # Usage:
-#   ./scripts/build-mac-mini.sh              # builds macos-mini/dist/PromptyQ Mini.app
-#   ./scripts/build-mac-mini.sh --dmg        # also builds macos-mini/dist/PromptyQ-Mini.dmg
+#   ./scripts/build-mac-mini.sh              # builds macos-mini/dist/PromptyQ.app
+#   ./scripts/build-mac-mini.sh --dmg        # also builds macos-mini/dist/PromptyQ-macOS.dmg
 #   ./scripts/build-mac-mini.sh --universal  # builds arm64 + x86_64 universal binary
 set -euo pipefail
 
@@ -13,9 +13,9 @@ SRC_FILE="${MACOS_DIR}/Sources/main.swift"
 PLIST_FILE="${MACOS_DIR}/Info.plist"
 DIST_DIR="${MACOS_DIR}/dist"
 
-APP_NAME="PromptyQ Mini.app"
+APP_NAME="PromptyQ.app"
 EXEC_NAME="PromptyQMini"
-DMG_NAME="PromptyQ-Mini.dmg"
+DMG_NAME="PromptyQ-macOS.dmg"
 
 BUILD_DMG=0
 UNIVERSAL=0
@@ -78,6 +78,21 @@ cp "${PLIST_FILE}" "${APP_BUNDLE}/Contents/Info.plist"
 plutil -lint "${APP_BUNDLE}/Contents/Info.plist"
 printf 'APPL????' > "${APP_BUNDLE}/Contents/PkgInfo"
 
+if [[ -f "${MACOS_DIR}/AppIcon.icns" ]]; then
+  cp "${MACOS_DIR}/AppIcon.icns" "${RESOURCES_DIR}/AppIcon.icns"
+elif [[ -f "${REPO_ROOT}/scripts/generate_app_icon.py" ]] && command -v python3 >/dev/null 2>&1; then
+  python3 "${REPO_ROOT}/scripts/generate_app_icon.py" --out "${RESOURCES_DIR}/AppIcon.icns"
+fi
+
+if [[ -d "${REPO_ROOT}/promptyq_client" ]]; then
+  mkdir -p "${RESOURCES_DIR}/client"
+  cp -R "${REPO_ROOT}/promptyq_client" "${RESOURCES_DIR}/client/promptyq_client"
+  find "${RESOURCES_DIR}/client/promptyq_client" -name '__pycache__' -type d -exec rm -rf {} + 2>/dev/null || true
+  if [[ -f "${REPO_ROOT}/promptyq_client/bootstrap_app.py" ]]; then
+    cp "${REPO_ROOT}/promptyq_client/bootstrap_app.py" "${RESOURCES_DIR}/client/bootstrap_app.py"
+  fi
+fi
+
 COMMON_FLAGS=(
   -O
   -framework Cocoa
@@ -131,7 +146,7 @@ if [[ "${BUILD_DMG}" -eq 1 ]]; then
   ln -s /Applications "${STAGE_DIR}/Applications"
   rm -f "${DMG_PATH}"
   hdiutil create \
-    -volname "PromptyQ Mini" \
+    -volname "PromptyQ" \
     -srcfolder "${STAGE_DIR}" \
     -ov \
     -format UDZO \

@@ -551,7 +551,7 @@ export function miniHtml(cspSource: string, scriptUri: string, styleUri: string)
 <body>
   <div id="miniRoot" class="mini-shell" role="application" aria-label="PromptyQ Mini Sidebar">
     <header class="mini-header">
-      <span class="mini-mark" aria-hidden="true">PQ</span>
+      <span class="mini-mark" aria-hidden="true"><svg viewBox="0 0 40 40" width="16" height="16" fill="none" aria-hidden="true"><rect x="6" y="6" width="28" height="28" rx="8.5" stroke="currentColor" stroke-width="3.4"/><path d="M21 21L32.5 32.5" stroke="var(--pq-neutral-bar, #7696B8)" stroke-width="3.6" stroke-linecap="square"/><circle cx="15.5" cy="15.5" r="2.3" fill="var(--pq-good, #62AA8E)"/></svg></span>
       <div class="mini-title-wrap">
         <div class="mini-title-row">
           <div id="projectTitle" class="mini-project-name">Workspace</div>

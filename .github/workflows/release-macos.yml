@@ -1,0 +1,119 @@
+name: Release macOS Universal DMG
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+    branches:
+      - main
+    paths:
+      - "macos-mini/**"
+      - "promptyq_client/**"
+      - "scripts/generate_app_icon.py"
+      - ".github/workflows/release-macos.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build Universal PromptyQ-macOS.dmg
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Generate Q-Aperture AppIcon.icns
+        run: |
+          python3 scripts/generate_app_icon.py --out macos-mini/AppIcon.icns
+          test -s macos-mini/AppIcon.icns
+
+      - name: Compile Universal Swift Binary (arm64 + x86_64)
+        run: |
+          mkdir -p build
+          COMMON_FLAGS=(
+            -O
+            -framework Cocoa
+            -framework QuartzCore
+            -framework WebKit
+            -framework Carbon
+          )
+          swiftc "${COMMON_FLAGS[@]}" -target arm64-apple-macosx13.0 \
+            macos-mini/Sources/main.swift -o build/PromptyQMini-arm64
+          swiftc "${COMMON_FLAGS[@]}" -target x86_64-apple-macosx13.0 \
+            macos-mini/Sources/main.swift -o build/PromptyQMini-x86_64
+          lipo -create build/PromptyQMini-arm64 build/PromptyQMini-x86_64 -output build/PromptyQMini
+          lipo -info build/PromptyQMini
+
+      - name: Assemble and Ad-Hoc Sign PromptyQ.app
+        run: |
+          APP="build/PromptyQ.app"
+          rm -rf "${APP}"
+          mkdir -p "${APP}/Contents/MacOS" "${APP}/Contents/Resources/client"
+
+          cp build/PromptyQMini "${APP}/Contents/MacOS/PromptyQMini"
+          chmod +x "${APP}/Contents/MacOS/PromptyQMini"
+
+          cp macos-mini/Info.plist "${APP}/Contents/Info.plist"
+          plutil -lint "${APP}/Contents/Info.plist"
+          printf 'APPL????' > "${APP}/Contents/PkgInfo"
+
+          cp macos-mini/AppIcon.icns "${APP}/Contents/Resources/AppIcon.icns"
+
+          cp -R promptyq_client "${APP}/Contents/Resources/client/promptyq_client"
+          find "${APP}/Contents/Resources/client/promptyq_client" -name '__pycache__' -type d -exec rm -rf {} +
+          cp promptyq_client/bootstrap_app.py "${APP}/Contents/Resources/client/bootstrap_app.py"
+
+          codesign --force --deep --sign - "${APP}"
+          codesign --verify --deep --strict "${APP}"
+
+      - name: Package PromptyQ-macOS.dmg
+        run: |
+          STAGE="build/dmg-stage"
+          rm -rf "${STAGE}" PromptyQ-macOS.dmg PromptyQ-macOS.dmg.sha256
+          mkdir -p "${STAGE}"
+          cp -R build/PromptyQ.app "${STAGE}/PromptyQ.app"
+          ln -s /Applications "${STAGE}/Applications"
+
+          hdiutil create \
+            -volname "PromptyQ" \
+            -srcfolder "${STAGE}" \
+            -ov \
+            -format UDZO \
+            PromptyQ-macOS.dmg
+
+          shasum -a 256 PromptyQ-macOS.dmg > PromptyQ-macOS.dmg.sha256
+          ls -lh PromptyQ-macOS.dmg
+          cat PromptyQ-macOS.dmg.sha256
+
+      - name: Resolve Release Tag
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            VER="$(python3 -c 'import promptyq_client; print(promptyq_client.__version__)')"
+            TAG="v${VER}"
+          fi
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+
+      - name: Publish GitHub Release (latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" PromptyQ-macOS.dmg PromptyQ-macOS.dmg.sha256 --clobber
+            gh release edit "${TAG}" --latest
+          else
+            gh release create "${TAG}" PromptyQ-macOS.dmg PromptyQ-macOS.dmg.sha256 \
+              --title "PromptyQ ${TAG}" \
+              --notes "Universal macOS Apple Silicon + Intel release of PromptyQ.app with 1-click zero-signup setup." \
+              --latest
+          fi
