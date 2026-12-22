@@ -1,55 +1,55 @@
 /* PromptyQ VS Code / Cursor Mini-Sidebar Stylesheet (media/mini.css)
- * Calm, restrained 3-tone palette (Graphite/Zinc + Muted Sage + Muted Warm Amber),
+ * Calm, restrained 3-tone palette (Cool Graphite/Paper + Muted Sage + Dusty Slate-Rose),
  * aligned 1-to-1 with /mini streamlined Side Panel across dark and light VS Code themes.
  */
 :root {
-  --pq-bg: var(--vscode-sideBar-background, #0c0e12);
-  --pq-surface: var(--vscode-editor-background, #13151b);
-  --pq-subtle: var(--vscode-textCodeBlock-background, rgba(255, 255, 255, 0.045));
-  --pq-fg: var(--vscode-sideBar-foreground, var(--vscode-editor-foreground, #eceef2));
-  --pq-muted: var(--vscode-descriptionForeground, #8b91a0);
-  --pq-border: var(--vscode-sideBarSectionHeader-border, var(--vscode-panel-border, rgba(255, 255, 255, 0.085)));
-  --pq-border-strong: var(--vscode-panel-border, rgba(255, 255, 255, 0.16));
-  --pq-hover: var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.07));
-  --pq-focus: var(--vscode-focusBorder, rgba(226, 232, 240, 0.45));
+  --pq-bg: var(--vscode-sideBar-background, #0e1014);
+  --pq-surface: var(--vscode-editor-background, #151820);
+  --pq-subtle: var(--vscode-textCodeBlock-background, #1c202a);
+  --pq-fg: var(--vscode-sideBar-foreground, var(--vscode-editor-foreground, #e7ebf1));
+  --pq-muted: var(--vscode-descriptionForeground, #828ea3);
+  --pq-border: var(--vscode-sideBarSectionHeader-border, var(--vscode-panel-border, rgba(255, 255, 255, 0.08)));
+  --pq-border-strong: var(--vscode-panel-border, rgba(255, 255, 255, 0.15));
+  --pq-hover: var(--vscode-list-hoverBackground, #232836);
+  --pq-focus: var(--vscode-focusBorder, rgba(118, 150, 184, 0.45));
   --pq-secondary-bg: var(--vscode-button-secondaryBackground, rgba(255, 255, 255, 0.07));
   --pq-secondary-fg: var(--vscode-button-secondaryForeground, var(--pq-fg));
-  --pq-primary-bg: #eceef2;
+  --pq-primary-bg: #e7ebf1;
   --pq-primary-hover: #ffffff;
-  --pq-primary-fg: #0c0e12;
-  --pq-neutral-bar: rgba(226, 232, 240, 0.42);
-  --pq-neutral-score: #d8dce6;
-  --pq-good: #6db892;
-  --pq-good-soft: rgba(109, 184, 146, 0.12);
-  --pq-good-border: rgba(109, 184, 146, 0.28);
-  --pq-low: #d4a259;
-  --pq-low-soft: rgba(212, 162, 89, 0.12);
-  --pq-low-border: rgba(212, 162, 89, 0.28);
+  --pq-primary-fg: #0e1014;
+  --pq-neutral-bar: #7696b8;
+  --pq-neutral-score: #c9d6e6;
+  --pq-good: #62aa8e;
+  --pq-good-soft: rgba(98, 170, 142, 0.10);
+  --pq-good-border: rgba(98, 170, 142, 0.24);
+  --pq-low: #cc747a;
+  --pq-low-soft: rgba(204, 116, 122, 0.09);
+  --pq-low-border: rgba(204, 116, 122, 0.22);
   --pq-mono: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
 }
 
 body.vscode-light,
 body.vscode-high-contrast-light {
-  --pq-bg: var(--vscode-sideBar-background, #f6f7f9);
+  --pq-bg: var(--vscode-sideBar-background, #f4f5f7);
   --pq-surface: var(--vscode-editor-background, #ffffff);
-  --pq-subtle: var(--vscode-textCodeBlock-background, rgba(20, 23, 31, 0.05));
-  --pq-fg: var(--vscode-sideBar-foreground, var(--vscode-editor-foreground, #14171f));
-  --pq-muted: var(--vscode-descriptionForeground, #647082);
-  --pq-border: var(--vscode-sideBarSectionHeader-border, var(--vscode-panel-border, rgba(20, 23, 31, 0.09)));
-  --pq-border-strong: var(--vscode-panel-border, rgba(20, 23, 31, 0.16));
-  --pq-hover: var(--vscode-list-hoverBackground, rgba(20, 23, 31, 0.06));
-  --pq-focus: var(--vscode-focusBorder, rgba(30, 41, 59, 0.35));
-  --pq-primary-bg: #14171f;
-  --pq-primary-hover: #272d3a;
+  --pq-subtle: var(--vscode-textCodeBlock-background, #eef0f4);
+  --pq-fg: var(--vscode-sideBar-foreground, var(--vscode-editor-foreground, #131822));
+  --pq-muted: var(--vscode-descriptionForeground, #5c687b);
+  --pq-border: var(--vscode-sideBarSectionHeader-border, var(--vscode-panel-border, rgba(15, 23, 42, 0.09)));
+  --pq-border-strong: var(--vscode-panel-border, rgba(15, 23, 42, 0.16));
+  --pq-hover: var(--vscode-list-hoverBackground, #e6e9ef);
+  --pq-focus: var(--vscode-focusBorder, rgba(91, 118, 145, 0.35));
+  --pq-primary-bg: #131822;
+  --pq-primary-hover: #252e3f;
   --pq-primary-fg: #ffffff;
-  --pq-neutral-bar: rgba(30, 41, 59, 0.36);
-  --pq-neutral-score: #2c3442;
-  --pq-good: #2d7a56;
-  --pq-good-soft: rgba(45, 122, 86, 0.12);
-  --pq-good-border: rgba(45, 122, 86, 0.28);
-  --pq-low: #a66a1c;
-  --pq-low-soft: rgba(166, 106, 28, 0.12);
-  --pq-low-border: rgba(166, 106, 28, 0.28);
+  --pq-neutral-bar: #5b7691;
+  --pq-neutral-score: #2a3e52;
+  --pq-good: #2b6e58;
+  --pq-good-soft: rgba(43, 110, 88, 0.08);
+  --pq-good-border: rgba(43, 110, 88, 0.22);
+  --pq-low: #9b464c;
+  --pq-low-soft: rgba(155, 70, 76, 0.06);
+  --pq-low-border: rgba(155, 70, 76, 0.20);
 }
 
 *, *::before, *::after {
@@ -247,7 +247,7 @@ input:focus-visible {
 .mini-optin {
   margin: 9px 10px;
   padding: 12px;
-  border-radius: 9px;
+  border-radius: 6px;
   background: var(--pq-surface);
   border: 1px solid var(--pq-border);
   display: flex;
@@ -292,7 +292,7 @@ input:focus-visible {
 /* Cards */
 .mini-card {
   padding: 10px;
-  border-radius: 8px;
+  border-radius: 6px;
   background: var(--pq-surface);
   border: 1px solid var(--pq-border);
   display: flex;
@@ -323,15 +323,15 @@ input:focus-visible {
   white-space: nowrap;
 }
 
-/* Pills & Delta (3-tone: neutral monochrome, muted sage, muted amber) */
+/* Status Tags & Flat Inline Delta (3-tone: slate, muted sage, dusty rose) */
 .mini-pill {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 1.5px 6.5px;
-  border-radius: 999px;
+  padding: 1.5px 6px;
+  border-radius: 4px;
   font-size: 10px;
-  font-weight: 650;
+  font-weight: 600;
   white-space: nowrap;
   border: 1px solid var(--pq-border);
   background: var(--pq-subtle);
@@ -361,27 +361,30 @@ input:focus-visible {
 .mini-delta {
   display: inline-flex;
   align-items: center;
-  padding: 1px 5.5px;
-  border-radius: 999px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
   font-family: var(--pq-mono);
-  font-size: 10px;
+  font-size: 10.5px;
   font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
-  border: 1px solid var(--pq-border);
-  background: var(--pq-subtle);
+  white-space: nowrap;
   color: var(--pq-muted);
 }
 
 .mini-delta.is-up {
   color: var(--pq-good);
-  background: var(--pq-good-soft);
-  border-color: var(--pq-good-border);
 }
 
 .mini-delta.is-down {
   color: var(--pq-low);
-  background: var(--pq-low-soft);
-  border-color: var(--pq-low-border);
+}
+
+.mini-delta.is-flat {
+  color: var(--pq-muted);
 }
 
 /* Card 1: Dual Hero Strip (Craft Score + Efficiency) */
@@ -393,7 +396,7 @@ input:focus-visible {
 
 .mini-hero-box {
   padding: 9px 10px;
-  border-radius: 8px;
+  border-radius: 6px;
   background: var(--pq-surface);
   border: 1px solid var(--pq-border);
   display: flex;
@@ -457,9 +460,10 @@ input:focus-visible {
 /* Live Context Pollution / Loop Alert Strip */
 .mini-thread-alert {
   padding: 7px 9px;
-  border-radius: 7px;
+  border-radius: 5px;
   background: var(--pq-low-soft);
-  border: 1px solid var(--pq-low-border);
+  border: 1px solid var(--pq-border);
+  border-left: 2.5px solid var(--pq-low);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -489,7 +493,7 @@ input:focus-visible {
 .mini-thread-copy-btn {
   height: 20px;
   padding: 0 7px;
-  border-radius: 5px;
+  border-radius: 4px;
   border: 1px solid var(--pq-low-border);
   background: var(--pq-surface);
   color: var(--pq-low);
@@ -519,25 +523,30 @@ input:focus-visible {
 /* Progress Tracks & 3-Tone Semantic Fills */
 .mini-track {
   width: 100%;
-  height: 4.5px;
-  border-radius: 999px;
+  height: 3px;
+  border-radius: 2px;
   background: var(--pq-subtle);
   overflow: hidden;
 }
 
 .mini-track-sm {
-  height: 3.5px;
+  height: 3px;
 }
 
 .mini-track-xs {
-  height: 3px;
+  height: 2px;
+  border-radius: 1px;
 }
 
 .mini-fill {
   height: 100%;
   width: 0%;
-  border-radius: 999px;
+  border-radius: 2px;
   transition: width 0.24s ease;
+}
+
+.mini-track-xs .mini-fill {
+  border-radius: 1px;
 }
 
 .mini-fill.tone-good { background: var(--pq-good); }
@@ -650,17 +659,52 @@ input:focus-visible {
 .mini-mastery-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
+  gap: 1px;
+  background: var(--pq-border);
+  border: 1px solid var(--pq-border);
+  border-radius: 5px;
+  overflow: hidden;
 }
 
 .mini-mastery-cell {
-  padding: 6px 7px;
-  border-radius: 6px;
-  background: var(--pq-subtle);
-  border: 1px solid var(--pq-border);
+  appearance: none;
+  -webkit-appearance: none;
+  margin: 0;
+  padding: 8px 9px;
+  border: none;
+  border-radius: 0;
+  background: var(--pq-surface);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
+  transition: background 0.12s ease;
+}
+
+.mini-mastery-cell:hover {
+  background: var(--pq-subtle);
+}
+
+.mini-mastery-cell.is-active {
+  background: var(--pq-subtle);
+  box-shadow: inset 0 -2px 0 var(--pq-neutral-bar);
+}
+
+.mini-mastery-cell:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px var(--pq-focus);
+}
+
+.mini-mastery-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  width: 100%;
   min-width: 0;
 }
 
@@ -671,6 +715,20 @@ input:focus-visible {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.mini-mastery-chev {
+  display: inline-block;
+  font-size: 10px;
+  line-height: 1;
+  color: var(--pq-muted);
+  flex-shrink: 0;
+  transition: transform 0.14s ease, color 0.14s ease;
+}
+
+.mini-mastery-cell.is-active .mini-mastery-chev {
+  transform: rotate(90deg);
+  color: var(--pq-fg);
 }
 
 .mini-mastery-val {
@@ -692,6 +750,67 @@ input:focus-visible {
   background: var(--pq-border);
 }
 
+.mini-mastery-detail {
+  padding: 7px 9px;
+  border-radius: 5px;
+  background: var(--pq-subtle);
+  border: 1px solid var(--pq-border);
+  border-left: 2px solid var(--pq-neutral-bar);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.mini-mastery-detail.tone-good { border-left-color: var(--pq-good); }
+.mini-mastery-detail.tone-mid { border-left-color: var(--pq-neutral-bar); }
+.mini-mastery-detail.tone-low { border-left-color: var(--pq-low); }
+.mini-mastery-detail.tone-none { border-left-color: var(--pq-border-strong); }
+
+.mini-mastery-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mini-mastery-detail-title {
+  font-size: 10.6px;
+  font-weight: 650;
+  color: var(--pq-fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mini-mastery-detail-score {
+  font-family: var(--pq-mono);
+  font-size: 10.6px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+  color: var(--pq-muted);
+}
+
+.mini-mastery-detail-score.tone-good { color: var(--pq-good); }
+.mini-mastery-detail-score.tone-mid { color: var(--pq-neutral-score); }
+.mini-mastery-detail-score.tone-low { color: var(--pq-low); }
+.mini-mastery-detail-score.tone-none { color: var(--pq-muted); }
+
+.mini-mastery-detail-line {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.38;
+  color: var(--pq-muted);
+  overflow-wrap: anywhere;
+}
+
+.mini-mastery-detail-k {
+  font-weight: 650;
+  color: var(--pq-fg);
+}
+
 .mini-domains-wrap {
   padding-top: 7px;
   border-top: 1px solid var(--pq-border);
@@ -711,8 +830,8 @@ input:focus-visible {
 .mini-domain-chip {
   display: inline-flex;
   align-items: center;
-  padding: 2px 7px;
-  border-radius: 999px;
+  padding: 2px 6px;
+  border-radius: 4px;
   font-size: 10px;
   font-weight: 550;
   line-height: 1.35;

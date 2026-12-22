@@ -1525,7 +1525,7 @@ describe("Zero-Clutter Coach View parsers, triggerServerRefresh & copyRewrite", 
       expect(elementsById.get("optInView")!.hidden).toBe(true);
       expect(elementsById.get("overallScoreValue")!.textContent).toBe("82");
       expect(elementsById.get("overallDelta")!.textContent).toBe("+4");
-      expect(elementsById.get("craftCaption")!.textContent).toBe("Last 7d · 9 prompts (3 today)");
+      expect(elementsById.get("craftCaption")!.textContent).toBe("9 prompts · 3 today");
       expect(elementsById.get("effScoreValue")!.textContent).toBe("74");
       expect(elementsById.get("effCaption")!.textContent).toBe("18% waste · 81.2% cache");
 
@@ -1651,14 +1651,14 @@ describe("Zero-Clutter Coach View parsers, triggerServerRefresh & copyRewrite", 
     const rootVars = ruleBodyFor(":root");
     expect(rootVars).toMatch(/--pq-neutral-bar\s*:/);
     expect(rootVars).toMatch(/--pq-neutral-score\s*:/);
-    expect(rootVars).toMatch(/--pq-good\s*:\s*#6db892/i);
-    expect(rootVars).toMatch(/--pq-low\s*:\s*#d4a259/i);
+    expect(rootVars).toMatch(/--pq-good\s*:\s*#62aa8e/i);
+    expect(rootVars).toMatch(/--pq-low\s*:\s*#cc747a/i);
 
     const lightVars = ruleBodyFor("body.vscode-light");
     expect(lightVars).toMatch(/--pq-neutral-bar\s*:/);
     expect(lightVars).toMatch(/--pq-neutral-score\s*:/);
-    expect(lightVars).toMatch(/--pq-good\s*:\s*#2d7a56/i);
-    expect(lightVars).toMatch(/--pq-low\s*:\s*#a66a1c/i);
+    expect(lightVars).toMatch(/--pq-good\s*:\s*#2b6e58/i);
+    expect(lightVars).toMatch(/--pq-low\s*:\s*#9b464c/i);
 
     // .mini-fill 3-tone bars
     expect(ruleBodyFor(".mini-fill.tone-good")).toMatch(/background\s*:\s*var\(--pq-good\)/);
@@ -2314,16 +2314,16 @@ describe("Zero-Clutter Coach View parsers, triggerServerRefresh & copyRewrite", 
 
       const craftCap = elementsById.get("craftCaption")!;
 
-      // 1. prompts_total > 0 with prompts_today === 0 -> "Last 7d · 5 prompts"
+      // 1. prompts_total > 0 with prompts_today === 0 -> "5 prompts · 7d"
       dispatch({ prompts_total: 5, prompts_today: 0, window_days: 7 });
-      expect(craftCap.textContent).toBe("Last 7d · 5 prompts");
-      expect(craftCap.title).toBe("Rolling 7-day Craft Score · Last 7d · 5 prompts");
+      expect(craftCap.textContent).toBe("5 prompts · 7d");
+      expect(craftCap.title).toBe("Rolling 7-day Craft Score · 5 prompts · 7d");
 
-      // Project Mastery header hint created once with "Last 7d"
+      // Project Mastery header hint created once with "Click for why · 7d"
       const hint1 = masteryHead.querySelector(".mini-card-hint");
       expect(hint1).not.toBeNull();
-      expect(hint1!.textContent).toBe("Last 7d");
-      expect(hint1!.title).toBe("Rolling 7-day project window");
+      expect(hint1!.textContent).toBe("Click for why · 7d");
+      expect(hint1!.title).toBe("Rolling 7-day window — click any metric for details");
 
       // Honest tooltips on all 4 mastery tiles (both value node and parent .mini-mastery-cell)
       expect(elementsById.get("masteryAssistedVal")!.textContent).toBe("76%");
@@ -2360,21 +2360,21 @@ describe("Zero-Clutter Coach View parsers, triggerServerRefresh & copyRewrite", 
 
       // 2. prompts_total === 1 (singular "prompt"), with and without prompts_today
       dispatch({ prompts_total: 1, prompts_today: 1, window_days: 7 });
-      expect(craftCap.textContent).toBe("Last 7d · 1 prompt (1 today)");
+      expect(craftCap.textContent).toBe("1 prompt · 1 today");
 
       dispatch({ prompts_total: 1, prompts_today: 0, window_days: 7 });
-      expect(craftCap.textContent).toBe("Last 7d · 1 prompt");
+      expect(craftCap.textContent).toBe("1 prompt · 7d");
 
-      // 3. prompts_total === 0 -> "Last 7d · 0 today"
+      // 3. prompts_total === 0 -> "0 today · 7d"
       dispatch({ prompts_total: 0, prompts_today: 0, window_days: 7 });
-      expect(craftCap.textContent).toBe("Last 7d · 0 today");
+      expect(craftCap.textContent).toBe("0 today · 7d");
 
       // 4. Custom window_days updates header hint in-place without duplicating DOM nodes
       dispatch({ prompts_total: 12, prompts_today: 2, window_days: 14 });
-      expect(craftCap.textContent).toBe("Last 14d · 12 prompts (2 today)");
+      expect(craftCap.textContent).toBe("12 prompts · 2 today");
       expect(masteryHead.childNodes.filter((n) => n.classList.contains("mini-card-hint"))).toHaveLength(1);
-      expect(masteryHead.querySelector(".mini-card-hint")!.textContent).toBe("Last 14d");
-      expect(masteryHead.querySelector(".mini-card-hint")!.title).toBe("Rolling 14-day project window");
+      expect(masteryHead.querySelector(".mini-card-hint")!.textContent).toBe("Click for why · 14d");
+      expect(masteryHead.querySelector(".mini-card-hint")!.title).toBe("Rolling 14-day window — click any metric for details");
     } finally {
       for (const t of timers) clearTimeout(t);
     }
@@ -2463,5 +2463,359 @@ describe("Zero-Clutter Coach View parsers, triggerServerRefresh & copyRewrite", 
     expect(st.coachView.window_days).toBe(14);
     expect(posted.length).toBeGreaterThan(0);
     expect(posted[posted.length - 1].state.coachView.window_days).toBe(14);
+  });
+
+  it("media/mini.css removes brown hexes (#a66a1c, #d4a259) and renders flat .mini-delta without circular pill", () => {
+    const cssPath = path.resolve(__dirname, "../media/mini.css");
+    const css = readFileSync(cssPath, "utf8");
+    const lowerCss = css.toLowerCase();
+
+    expect(lowerCss).not.toContain("#a66a1c");
+    expect(lowerCss).not.toContain("#d4a259");
+
+    const deltaMatch = css.match(/\.mini-delta\s*\{([^}]*)\}/);
+    expect(deltaMatch).not.toBeNull();
+    const deltaBody = deltaMatch![1];
+    expect(deltaBody).toMatch(/border-radius\s*:\s*0\b/);
+    expect(deltaBody).toMatch(/border\s*:\s*none\b/);
+    expect(deltaBody).toMatch(/background\s*:\s*transparent\b/);
+    expect(deltaBody).not.toMatch(/999px/);
+  });
+
+  it("media/mini.js expands/toggles #mastery-detail on all 4 .mini-mastery-cell buttons (backend details + fallback + XSS-safe textContent + flat delta)", async () => {
+    const miniJsSrc = readFileSync(path.resolve(__dirname, "../media/mini.js"), "utf8");
+    const html = miniHtml(
+      "https://file+.vscode-resource.vscode-cdn.net",
+      "https://file+.vscode-resource.vscode-cdn.net/media/mini.js",
+      "https://file+.vscode-resource.vscode-cdn.net/media/mini.css"
+    );
+
+    // Confirm markup renders all 4 mastery tiles as <button> with data-mastery-key & aria-expanded="false"
+    for (const key of ["assisted", "indep", "survival_14d", "turns_to_green"]) {
+      expect(html).toContain(`<button type="button" class="mini-mastery-cell" data-mastery-key="${key}" aria-expanded="false"`);
+    }
+    expect(html).toContain(`<div id="mastery-detail" class="mini-mastery-detail" hidden></div>`);
+
+    class InteractiveEl {
+      tagName: string;
+      id = "";
+      title = "";
+      hidden = false;
+      private _className = "";
+      private _text = "";
+      attributes = new Map<string, string>();
+      style: Record<string, string> = {};
+      childNodes: InteractiveEl[] = [];
+      parentNode: InteractiveEl | null = null;
+      private listeners = new Map<string, Array<(ev: unknown) => void>>();
+      classList: {
+        add: (...c: string[]) => void;
+        remove: (...c: string[]) => void;
+        toggle: (c: string, force?: boolean) => boolean;
+        contains: (c: string) => boolean;
+      };
+      constructor(tag: string) {
+        this.tagName = tag.toLowerCase();
+        this.classList = {
+          add: (...cs) => {
+            const s = new Set(this._className.split(/\s+/).filter(Boolean));
+            for (const c of cs) if (c) s.add(c);
+            this._className = [...s].join(" ");
+          },
+          remove: (...cs) => {
+            const s = new Set(this._className.split(/\s+/).filter(Boolean));
+            for (const c of cs) s.delete(c);
+            this._className = [...s].join(" ");
+          },
+          toggle: (c, force) => {
+            const s = new Set(this._className.split(/\s+/).filter(Boolean));
+            const next = force === undefined ? !s.has(c) : Boolean(force);
+            if (next) s.add(c);
+            else s.delete(c);
+            this._className = [...s].join(" ");
+            return next;
+          },
+          contains: (c) => this._className.split(/\s+/).filter(Boolean).includes(c)
+        };
+      }
+      get className(): string { return this._className; }
+      set className(v: string) { this._className = String(v || ""); }
+      get textContent(): string {
+        if (this.childNodes.length === 0) return this._text;
+        return this.childNodes.map((c) => c.textContent).join("");
+      }
+      set textContent(v: string) {
+        this.childNodes = [];
+        this._text = String(v ?? "");
+      }
+      get firstChild(): InteractiveEl | null { return this.childNodes[0] ?? null; }
+      appendChild(child: InteractiveEl): InteractiveEl {
+        child.parentNode = this;
+        this.childNodes.push(child);
+        return child;
+      }
+      removeChild(child: InteractiveEl): InteractiveEl {
+        const idx = this.childNodes.indexOf(child);
+        if (idx >= 0) {
+          this.childNodes.splice(idx, 1);
+          child.parentNode = null;
+        }
+        return child;
+      }
+      querySelector(sel: string): InteractiveEl | null {
+        const cls = sel.startsWith(".") ? sel.slice(1) : "";
+        for (const c of this.childNodes) {
+          if (cls && c.classList.contains(cls)) return c;
+          const nested = c.querySelector(sel);
+          if (nested) return nested;
+        }
+        return null;
+      }
+      setAttribute(k: string, v: string): void {
+        this.attributes.set(k, String(v));
+        if (k === "title") this.title = String(v);
+      }
+      getAttribute(k: string): string | null { return this.attributes.get(k) ?? null; }
+      addEventListener(evt: string, fn: (ev: unknown) => void): void {
+        const arr = this.listeners.get(evt) ?? [];
+        arr.push(fn);
+        this.listeners.set(evt, arr);
+      }
+      click(): void {
+        for (const fn of this.listeners.get("click") ?? []) {
+          fn({ preventDefault() {}, stopPropagation() {} });
+        }
+      }
+    }
+
+    const elementsById = new Map<string, InteractiveEl>();
+    for (const m of html.matchAll(/<([a-z0-9]+)\b[^>]*\bid="([^"]+)"/gi)) {
+      const node = new InteractiveEl(m[1]);
+      node.id = m[2];
+      if (m[2] === "mastery-detail") node.hidden = true;
+      elementsById.set(m[2], node);
+    }
+
+    const masteryCard = elementsById.get("projectMasteryCard")!;
+    const masteryHead = new InteractiveEl("div");
+    masteryHead.className = "mini-card-head";
+    masteryCard.appendChild(masteryHead);
+
+    const keyToValId: Array<[string, string]> = [
+      ["assisted", "masteryAssistedVal"],
+      ["indep", "masteryIndepVal"],
+      ["survival_14d", "masterySurvivalVal"],
+      ["turns_to_green", "masteryTurnsVal"]
+    ];
+    const cellByKey = new Map<string, InteractiveEl>();
+    for (const [key, valId] of keyToValId) {
+      const btn = new InteractiveEl("button");
+      btn.className = "mini-mastery-cell";
+      btn.setAttribute("data-mastery-key", key);
+      btn.setAttribute("aria-expanded", "false");
+      btn.appendChild(elementsById.get(valId)!);
+      masteryCard.appendChild(btn);
+      cellByKey.set(key, btn);
+    }
+    const detailNode = elementsById.get("mastery-detail")!;
+    masteryCard.appendChild(detailNode);
+
+    const winListeners: Record<string, Array<(ev: unknown) => void>> = {};
+    const timers: Array<ReturnType<typeof setTimeout>> = [];
+    const sandbox: Record<string, unknown> = {
+      acquireVsCodeApi: () => ({ postMessage: () => undefined }),
+      document: {
+        getElementById: (id: string) => elementsById.get(id) ?? null,
+        createElement: (tag: string) => new InteractiveEl(tag)
+      },
+      window: {
+        addEventListener: (evt: string, fn: (ev: unknown) => void) => {
+          (winListeners[evt] ??= []).push(fn);
+        }
+      },
+      navigator: {},
+      Date,
+      Math,
+      Number,
+      String,
+      Boolean,
+      Array,
+      setTimeout: (fn: () => void, ms: number) => {
+        const t = setTimeout(fn, ms);
+        timers.push(t);
+        return t;
+      },
+      clearTimeout: (t: ReturnType<typeof setTimeout>) => clearTimeout(t)
+    };
+
+    try {
+      vm.runInContext(miniJsSrc, vm.createContext(sandbox), { filename: "media/mini.js" });
+
+      const dispatchState = (mastery: Record<string, unknown>, overallDelta = 6) => {
+        const statePayload = {
+          signedIn: true,
+          recording: true,
+          projectId: "proj-click",
+          projectName: "Click Mastery Repo",
+          tracked: true,
+          agent: "Claude Code",
+          coachView: {
+            ...emptyCoachView(),
+            has_prompts: true,
+            overall_score: 85,
+            overall_delta: overallDelta,
+            efficiency_score: 81,
+            efficiency_tone: "good",
+            prompts_today: 2,
+            prompts_total: 7,
+            window_days: 7,
+            thread_health: {
+              status: "clean",
+              label: "Clean thread",
+              avg_turns_to_green: 1.5,
+              convergence_pct: 100,
+              loop_turns: 0,
+              loop_file: null,
+              repeated_errors: 0
+            }
+          },
+          mastery,
+          activeDomains: []
+        };
+        for (const fn of winListeners.message ?? []) {
+          fn({ data: { type: "state", state: statePayload } });
+        }
+      };
+
+      // 1. Backend mastery.details (including XSS-looking text safely rendered via textContent)
+      const xssProbe = "<img src=x onerror=alert(1)>";
+      dispatchState({
+        assistedPct: 88,
+        indepPct: 74,
+        survival14dPct: 92,
+        details: {
+          assisted: { what: "Backend Assisted What", why: `88% across 3 skills ${xssProbe}` },
+          indep: { what: "Backend Solo What", why: "74% across 2 verified skills." },
+          survival_14d: { what: "Backend Survival What", why: "92% (11/12 hunks survived 14d)." },
+          turns_to_green: { what: "Backend T2G What", why: "Avg 1.5 prompts across 2 episodes." }
+        }
+      }, 6);
+
+      // Verify flat delta classes (never mini-pill)
+      const deltaEl = elementsById.get("overallDelta")!;
+      expect(deltaEl.textContent).toBe("+6");
+      expect(deltaEl.className).toBe("mini-delta is-up");
+      expect(deltaEl.className).not.toContain("mini-pill");
+      expect(detailNode.hidden).toBe(true);
+
+      // Click each of the 4 tiles
+      for (const [key, expectedNeedle] of [
+        ["assisted", `88% across 3 skills ${xssProbe}`],
+        ["indep", "74% across 2 verified skills."],
+        ["survival_14d", "92% (11/12 hunks survived 14d)."],
+        ["turns_to_green", "Avg 1.5 prompts across 2 episodes."]
+      ] as const) {
+        const cell = cellByKey.get(key)!;
+        cell.click();
+        expect(detailNode.hidden).toBe(false);
+        expect(detailNode.getAttribute("data-mastery-detail")).toBe(key);
+        expect(cell.getAttribute("aria-expanded")).toBe("true");
+        expect(cell.classList.contains("is-active")).toBe(true);
+        expect(detailNode.textContent).toContain("What it measures: ");
+        expect(detailNode.textContent).toContain("Why this score: ");
+        expect(detailNode.textContent).toContain(expectedNeedle);
+        // XSS safety: no <img> tag created in DOM tree
+        const allTags: string[] = [];
+        const collectTags = (n: InteractiveEl) => {
+          allTags.push(n.tagName);
+          for (const ch of n.childNodes) collectTags(ch);
+        };
+        collectTags(detailNode);
+        expect(allTags).not.toContain("img");
+      }
+
+      // Second click on active tile toggles closed
+      cellByKey.get("turns_to_green")!.click();
+      expect(detailNode.hidden).toBe(true);
+      expect(cellByKey.get("turns_to_green")!.getAttribute("aria-expanded")).toBe("false");
+      expect(cellByKey.get("turns_to_green")!.classList.contains("is-active")).toBe(false);
+
+      // 2. Client fallback when backend mastery.details is omitted
+      dispatchState({ assistedPct: 82, indepPct: null, survival14dPct: null }, -4);
+      expect(deltaEl.textContent).toBe("-4");
+      expect(deltaEl.className).toBe("mini-delta is-down");
+
+      for (const [key, fallbackNeedle] of [
+        ["assisted", "Averaged 82% over the last 7d"],
+        ["indep", "Not yet measured"],
+        ["survival_14d", "Waiting for aged hunks"],
+        ["turns_to_green", "Averaging 1.5 turns to green over 7d"]
+      ] as const) {
+        cellByKey.get(key)!.click();
+        expect(detailNode.hidden).toBe(false);
+        expect(detailNode.textContent).toContain("What it measures: ");
+        expect(detailNode.textContent).toContain("Why this score: ");
+        expect(detailNode.textContent).toContain(fallbackNeedle);
+      }
+    } finally {
+      for (const t of timers) clearTimeout(t);
+    }
+
+    // 3. Verify MiniSidebarController parses & forwards mastery.details from /api/v3/me/mini
+    const fakeFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/v3/me/mini")) {
+        return new Response(
+          JSON.stringify({
+            project: { id: "proj-det-1", name: "Details Repo", tracked: true, agent: "Claude Code" },
+            coach_view: {
+              has_prompts: true,
+              overall_score: 81,
+              overall_delta: 0,
+              efficiency_score: 77,
+              efficiency_tone: "mid",
+              waste_pct: 12,
+              prompts_today: 1,
+              prompts_total: 4,
+              window_days: 7,
+              categories: []
+            },
+            tokens: { quota_multiplier: 1.0, context_tokens: 12000, context_window: 200000, context_pct: 6 },
+            mastery: {
+              assisted_pct: 81,
+              indep_pct: 69,
+              survival_14d_pct: 85,
+              details: {
+                assisted: { what: "Assisted what", why: "Assisted why" },
+                indep: { what: "Solo what", why: "Solo why" },
+                survival_14d: { what: "Survival what", why: "Survival why" },
+                turns_to_green: { what: "T2G what", why: "T2G why" }
+              }
+            },
+            active_domains: [],
+            coach: { clarity_card: null, diff_spotter: null, micro_lesson: null },
+            breakers: { spin_locks_prevented: 0, ast_cycles_prevented: 0, suppression_blocks: 0, catches_count: 0 },
+            has_data: true
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const { host } = createHost({
+      tracked: true,
+      fetchImpl: fakeFetch as unknown as typeof fetch
+    });
+    const posted: Array<{ type: "state"; state: MiniSidebarState }> = [];
+    const ctrl = new MiniSidebarController(host, (m) => posted.push(m));
+    const st = await ctrl.refresh();
+    expect(st.mastery.details).toEqual({
+      assisted: { what: "Assisted what", why: "Assisted why" },
+      indep: { what: "Solo what", why: "Solo why" },
+      survival_14d: { what: "Survival what", why: "Survival why" },
+      turns_to_green: { what: "T2G what", why: "T2G why" }
+    });
+    expect(posted[posted.length - 1].state.mastery.details).toEqual(st.mastery.details);
   });
 });

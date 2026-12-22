@@ -72,6 +72,7 @@
     masterySurvivalFill: document.getElementById("masterySurvivalFill"),
     masteryTurnsVal: document.getElementById("masteryTurnsVal"),
     masteryTurnsFill: document.getElementById("masteryTurnsFill"),
+    masteryDetail: document.getElementById("mastery-detail"),
     activeDomainsList: document.getElementById("activeDomainsList"),
     activeDomainsEmpty: document.getElementById("activeDomainsEmpty"),
     miniFooter: document.getElementById("miniFooter"),
@@ -80,6 +81,9 @@
   };
 
   let expandedCategoryKey = null;
+  let expandedMasteryKey = null;
+  let lastMasteryCtx = null;
+  let masteryClicksWired = false;
   let refreshResetTimer = null;
   let currentActionCmd = "";
   let copyResetTimer = null;
@@ -234,11 +238,15 @@
     const winDays = isFiniteNum(coach.window_days) && coach.window_days > 0 ? Math.round(coach.window_days) : 7;
     const promptsTotal = isFiniteNum(coach.prompts_total) ? Math.max(0, Math.round(coach.prompts_total)) : 0;
     const promptsToday = isFiniteNum(coach.prompts_today) ? Math.max(0, Math.round(coach.prompts_today)) : 0;
+    if (promptsTotal > 0 && promptsToday > 0) {
+      const word = promptsTotal === 1 ? "prompt" : "prompts";
+      return promptsTotal + " " + word + " \u00b7 " + promptsToday + " today";
+    }
     if (promptsTotal > 0) {
       const word = promptsTotal === 1 ? "prompt" : "prompts";
-      return "Last " + winDays + "d \u00b7 " + promptsTotal + " " + word + (promptsToday > 0 ? " (" + promptsToday + " today)" : "");
+      return promptsTotal + " " + word + " \u00b7 " + winDays + "d";
     }
-    return "Last " + winDays + "d \u00b7 " + promptsToday + " today";
+    return promptsToday + " today \u00b7 " + winDays + "d";
   }
 
   function renderDualHero(coach, signedIn) {
@@ -492,6 +500,208 @@
     applyMasteryTooltip(valNode, tooltip);
   }
 
+  const MASTERY_FALLBACK_WHAT = {
+    assisted: "Measures shipping quality with AI assistance across your prompts, test passes, and quality checks.",
+    indep: "Tracks engineering ownership you verified yourself via diff reviews, explicit constraints, or spotters.",
+    survival_14d: "Share of AI-authored lines that remain intact without rework after 7\u201314 days of edits.",
+    turns_to_green: "Average prompts from edit request to a passing test run (pytest, vitest, cargo test, go test)."
+  };
+
+  function masteryCellForVal(valNode) {
+    if (!valNode || !valNode.parentNode) return null;
+    return valNode.parentNode;
+  }
+
+  function resolveMasteryDetail(key, ctx) {
+    if (!ctx) return null;
+    const details = ctx.details && typeof ctx.details === "object" ? ctx.details : {};
+    const entry = details[key] && typeof details[key] === "object" ? details[key] : null;
+    const backendWhat = entry && typeof entry.what === "string" ? entry.what.trim() : "";
+    const backendWhy = entry && typeof entry.why === "string" ? entry.why.trim() : "";
+    const what = backendWhat || MASTERY_FALLBACK_WHAT[key] || "";
+    let why = backendWhy;
+    const winDays = ctx.winDays;
+
+    if (key === "assisted") {
+      const pct = isFiniteNum(ctx.assisted) ? clampPct(ctx.assisted) : null;
+      const tone = scoreTone(pct);
+      if (!why) {
+        if (pct === null) {
+          why = "No scored AI-assisted sessions in this repo over the last " + winDays + "d yet.";
+        } else if (pct >= 80) {
+          why = "Averaged " + pct + "% over the last " + winDays + "d \u2014 clear prompts and clean verification runs.";
+        } else if (pct >= 65) {
+          why = "Averaged " + pct + "% over the last " + winDays + "d \u2014 solid shipping quality with room to tighten scope or tests.";
+        } else {
+          why = "Averaged " + pct + "% over the last " + winDays + "d \u2014 vague prompts, retries, or unverified edits lowered this score.";
+        }
+      }
+      return { key, label: "AI-Assisted", scoreText: pct !== null ? pct + "%" : "\u2014", tone, what, why };
+    }
+
+    if (key === "indep") {
+      const pct = isFiniteNum(ctx.indep) ? clampPct(ctx.indep) : null;
+      const tone = scoreTone(pct);
+      if (!why) {
+        if (pct === null) {
+          why = "Not yet measured \u2014 unlocks after verified diff reviews, explicit constraints, or spotters (never guessed).";
+        } else if (pct >= 80) {
+          why = "Currently " + pct + "% over " + winDays + "d \u2014 consistent hands-on diff reviews and explicit invariant checks.";
+        } else if (pct >= 65) {
+          why = "Currently " + pct + "% over " + winDays + "d \u2014 partial solo verification; review diffs or answer spotters to lift it.";
+        } else {
+          why = "Currently " + pct + "% over " + winDays + "d \u2014 most recent edits were AI-carried without verified solo checks yet.";
+        }
+      }
+      return { key, label: "Verified Solo", scoreText: pct !== null ? pct + "%" : "\u2014", tone, what, why };
+    }
+
+    if (key === "survival_14d") {
+      const pct = isFiniteNum(ctx.survival) ? clampPct(ctx.survival) : null;
+      const tone = scoreTone(pct);
+      if (!why) {
+        if (pct === null) {
+          why = "Waiting for aged hunks \u2014 populates automatically once AI-authored lines in this repo age 7+ days.";
+        } else if (pct >= 80) {
+          why = pct + "% of aged AI-authored lines survived intact \u2014 durable patches with low follow-up churn.";
+        } else if (pct >= 65) {
+          why = pct + "% of aged AI-authored lines survived \u2014 moderate follow-up edits on recent patches.";
+        } else {
+          why = pct + "% of aged AI-authored lines survived \u2014 frequent rewrites or reverts lowered durability.";
+        }
+      }
+      return { key, label: "14d Survival", scoreText: pct !== null ? pct + "%" : "\u2014", tone, what, why };
+    }
+
+    if (key === "turns_to_green") {
+      const valid = isFiniteNum(ctx.avgTurns) && ctx.avgTurns >= 0;
+      let text = "\u2014";
+      let tone = "none";
+      if (valid) {
+        text = ctx.avgTurns.toFixed(1) + "t";
+        tone = ctx.avgTurns <= 2.0 ? "good" : ctx.avgTurns <= 3.5 ? "mid" : "low";
+      }
+      if (!why) {
+        if (!valid) {
+          why = "No passing test runs detected in the last " + winDays + "d yet \u2014 run tests after edits to track convergence.";
+        } else if (ctx.avgTurns <= 2.0) {
+          why = "Averaging " + ctx.avgTurns.toFixed(1) + " turns to green over " + winDays + "d \u2014 fast convergence with minimal retries.";
+        } else if (ctx.avgTurns <= 3.5) {
+          why = "Averaging " + ctx.avgTurns.toFixed(1) + " turns to green over " + winDays + "d \u2014 steady convergence; tighter repro steps can shave turns.";
+        } else {
+          why = "Averaging " + ctx.avgTurns.toFixed(1) + " turns to green over " + winDays + "d \u2014 multi-turn fix loops are slowing convergence.";
+        }
+      }
+      return { key, label: "Turns to Green", scoreText: text, tone, what, why };
+    }
+
+    return null;
+  }
+
+  function renderMasteryDetail() {
+    const cellEntries = [
+      ["assisted", masteryCellForVal(el.masteryAssistedVal)],
+      ["indep", masteryCellForVal(el.masteryIndepVal)],
+      ["survival_14d", masteryCellForVal(el.masterySurvivalVal)],
+      ["turns_to_green", masteryCellForVal(el.masteryTurnsVal)]
+    ];
+    for (let i = 0; i < cellEntries.length; i += 1) {
+      const key = cellEntries[i][0];
+      const cell = cellEntries[i][1];
+      if (!cell) continue;
+      const active = expandedMasteryKey === key;
+      if (cell.classList && typeof cell.classList.toggle === "function") {
+        cell.classList.toggle("is-active", active);
+      } else {
+        cell.className = "mini-mastery-cell" + (active ? " is-active" : "");
+      }
+      if (typeof cell.setAttribute === "function") {
+        cell.setAttribute("aria-expanded", active ? "true" : "false");
+        cell.setAttribute("data-mastery-key", key);
+      }
+    }
+
+    const detailNode = el.masteryDetail || (typeof document.getElementById === "function" ? document.getElementById("mastery-detail") : null);
+    if (!detailNode) return;
+    clearNode(detailNode);
+
+    if (!expandedMasteryKey || !lastMasteryCtx) {
+      detailNode.hidden = true;
+      detailNode.className = "mini-mastery-detail";
+      return;
+    }
+
+    const info = resolveMasteryDetail(expandedMasteryKey, lastMasteryCtx);
+    if (!info) {
+      detailNode.hidden = true;
+      detailNode.className = "mini-mastery-detail";
+      return;
+    }
+
+    detailNode.hidden = false;
+    detailNode.className = "mini-mastery-detail tone-" + info.tone;
+    if (typeof detailNode.setAttribute === "function") {
+      detailNode.setAttribute("data-mastery-detail", info.key);
+    }
+
+    const head = document.createElement("div");
+    head.className = "mini-mastery-detail-head";
+    const titleEl = document.createElement("span");
+    titleEl.className = "mini-mastery-detail-title";
+    titleEl.textContent = info.label;
+    const scoreEl = document.createElement("span");
+    scoreEl.className = "mini-mastery-detail-score tone-" + info.tone;
+    scoreEl.textContent = info.scoreText;
+    head.appendChild(titleEl);
+    head.appendChild(scoreEl);
+
+    const whatLine = document.createElement("p");
+    whatLine.className = "mini-mastery-detail-line";
+    const whatK = document.createElement("span");
+    whatK.className = "mini-mastery-detail-k";
+    whatK.textContent = "What it measures: ";
+    const whatV = document.createElement("span");
+    whatV.className = "mini-mastery-detail-v";
+    whatV.textContent = info.what;
+    whatLine.appendChild(whatK);
+    whatLine.appendChild(whatV);
+
+    const whyLine = document.createElement("p");
+    whyLine.className = "mini-mastery-detail-line";
+    const whyK = document.createElement("span");
+    whyK.className = "mini-mastery-detail-k";
+    whyK.textContent = "Why this score: ";
+    const whyV = document.createElement("span");
+    whyV.className = "mini-mastery-detail-v";
+    whyV.textContent = info.why;
+    whyLine.appendChild(whyK);
+    whyLine.appendChild(whyV);
+
+    detailNode.appendChild(head);
+    detailNode.appendChild(whatLine);
+    detailNode.appendChild(whyLine);
+  }
+
+  function wireMasteryClicks() {
+    if (masteryClicksWired) return;
+    masteryClicksWired = true;
+    const cellEntries = [
+      ["assisted", masteryCellForVal(el.masteryAssistedVal)],
+      ["indep", masteryCellForVal(el.masteryIndepVal)],
+      ["survival_14d", masteryCellForVal(el.masterySurvivalVal)],
+      ["turns_to_green", masteryCellForVal(el.masteryTurnsVal)]
+    ];
+    for (let i = 0; i < cellEntries.length; i += 1) {
+      const key = cellEntries[i][0];
+      const cell = cellEntries[i][1];
+      if (!cell || typeof cell.addEventListener !== "function") continue;
+      cell.addEventListener("click", function () {
+        expandedMasteryKey = expandedMasteryKey === key ? null : key;
+        renderMasteryDetail();
+      });
+    }
+  }
+
   function renderProjectMastery(mastery, activeDomains, threadHealth, windowDays) {
     const m = mastery && typeof mastery === "object" ? mastery : {};
     const assisted = isFiniteNum(m.assistedPct) ? m.assistedPct : (isFiniteNum(m.assisted_pct) ? m.assisted_pct : null);
@@ -509,8 +719,8 @@
           hint.className = "mini-card-hint";
           head.appendChild(hint);
         }
-        hint.textContent = "Last " + winDays + "d";
-        hint.title = "Rolling " + winDays + "-day project window";
+        hint.textContent = "Click for why \u00b7 " + winDays + "d";
+        hint.title = "Rolling " + winDays + "-day window \u2014 click any metric for details";
       }
     }
 
@@ -538,6 +748,17 @@
       avgTurns,
       "Average prompts until a passing test run (pytest, vitest, cargo test, go test)."
     );
+
+    lastMasteryCtx = {
+      assisted,
+      indep,
+      survival,
+      avgTurns,
+      winDays,
+      details: m.details && typeof m.details === "object" ? m.details : null
+    };
+    wireMasteryClicks();
+    renderMasteryDetail();
 
     const domains = Array.isArray(activeDomains) ? activeDomains.slice(0, 6) : [];
     if (el.activeDomainsList) {

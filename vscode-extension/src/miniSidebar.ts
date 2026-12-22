@@ -53,10 +53,18 @@ export interface MiniTokensState {
   evalOverheadPct: number;
 }
 
+export type MiniMasteryKey = "assisted" | "indep" | "survival_14d" | "turns_to_green";
+
+export interface MiniMasteryDetail {
+  what: string;
+  why: string;
+}
+
 export interface MiniMasteryState {
   assistedPct: number | null;
   indepPct: number | null;
   survival14dPct: number | null;
+  details?: Partial<Record<MiniMasteryKey, MiniMasteryDetail>>;
 }
 
 export interface MiniBreakersState {
@@ -586,7 +594,7 @@ export function miniHtml(cspSource: string, scriptUri: string, styleUri: string)
             <span id="overallScoreValue" class="mini-score-num">—</span>
             <span id="overallScoreDenom" class="mini-score-denom">/100</span>
           </div>
-          <span id="craftCaption" class="mini-hero-caption">Prompting &amp; SE · 0 today</span>
+          <span id="craftCaption" class="mini-hero-caption">0 today · 7d</span>
         </div>
 
         <div class="mini-hero-box is-eff">
@@ -621,29 +629,43 @@ export function miniHtml(cspSource: string, scriptUri: string, styleUri: string)
       <section id="projectMasteryCard" class="mini-card" aria-label="Project Mastery and Active Domains">
         <div class="mini-card-head">
           <span class="mini-section-title">Project Mastery</span>
+          <span class="mini-card-hint" title="Rolling 7-day window — click any metric for details">Click for why · 7d</span>
         </div>
         <div class="mini-mastery-grid">
-          <div class="mini-mastery-cell" title="Shipping quality with AI assistance">
-            <span class="mini-mastery-label">AI-Assisted</span>
+          <button type="button" class="mini-mastery-cell" data-mastery-key="assisted" aria-expanded="false" title="Shipping quality with AI assistance across this project.">
+            <div class="mini-mastery-top">
+              <span class="mini-mastery-label">AI-Assisted</span>
+              <span class="mini-mastery-chev" aria-hidden="true">›</span>
+            </div>
             <span id="masteryAssistedVal" class="mini-mastery-val tone-none">—</span>
             <div class="mini-track mini-track-xs"><div id="masteryAssistedFill" class="mini-fill tone-none"></div></div>
-          </div>
-          <div class="mini-mastery-cell" title="Verified Independent mastery from explicit asks, edits, or spotters">
-            <span class="mini-mastery-label">Verified Solo</span>
+          </button>
+          <button type="button" class="mini-mastery-cell" data-mastery-key="indep" aria-expanded="false" title="Unlocks after verified diff reviews, explicit constraints, or spotters — never guessed.">
+            <div class="mini-mastery-top">
+              <span class="mini-mastery-label">Verified Solo</span>
+              <span class="mini-mastery-chev" aria-hidden="true">›</span>
+            </div>
             <span id="masteryIndepVal" class="mini-mastery-val tone-none">—</span>
             <div class="mini-track mini-track-xs"><div id="masteryIndepFill" class="mini-fill tone-none"></div></div>
-          </div>
-          <div class="mini-mastery-cell" title="AI-authored lines still untouched after 14 days">
-            <span class="mini-mastery-label">14d Survival</span>
+          </button>
+          <button type="button" class="mini-mastery-cell" data-mastery-key="survival_14d" aria-expanded="false" title="Tracks AI-authored lines surviving 7–14 days of edits; populates once hunks age 7+ days.">
+            <div class="mini-mastery-top">
+              <span class="mini-mastery-label">14d Survival</span>
+              <span class="mini-mastery-chev" aria-hidden="true">›</span>
+            </div>
             <span id="masterySurvivalVal" class="mini-mastery-val tone-none">—</span>
             <div class="mini-track mini-track-xs"><div id="masterySurvivalFill" class="mini-fill tone-none"></div></div>
-          </div>
-          <div class="mini-mastery-cell" title="Average turns from prompt to passing tests (convergence)">
-            <span class="mini-mastery-label">Turns to Green</span>
+          </button>
+          <button type="button" class="mini-mastery-cell" data-mastery-key="turns_to_green" aria-expanded="false" title="Average prompts until a passing test run (pytest, vitest, cargo test, go test).">
+            <div class="mini-mastery-top">
+              <span class="mini-mastery-label">Turns to Green</span>
+              <span class="mini-mastery-chev" aria-hidden="true">›</span>
+            </div>
             <span id="masteryTurnsVal" class="mini-mastery-val tone-none">—</span>
             <div class="mini-track mini-track-xs"><div id="masteryTurnsFill" class="mini-fill tone-none"></div></div>
-          </div>
+          </button>
         </div>
+        <div id="mastery-detail" class="mini-mastery-detail" hidden></div>
         <div id="activeDomainsWrap" class="mini-domains-wrap">
           <div id="activeDomainsList" class="mini-domains-list" hidden></div>
           <p id="activeDomainsEmpty" class="mini-domains-empty">Active domains appear as code is edited.</p>
@@ -1348,10 +1370,29 @@ export class MiniSidebarController {
     }
 
     const rawIndep = typeof remoteMastery?.indep_pct === "number" ? remoteMastery.indep_pct : null;
+    const rawMasteryDetails = asObj(remoteMastery?.details);
+    let masteryDetails: Partial<Record<MiniMasteryKey, MiniMasteryDetail>> | undefined;
+    if (rawMasteryDetails) {
+      const parsedDetails: Partial<Record<MiniMasteryKey, MiniMasteryDetail>> = {};
+      const keys: MiniMasteryKey[] = ["assisted", "indep", "survival_14d", "turns_to_green"];
+      for (const k of keys) {
+        const entry = asObj(rawMasteryDetails[k]);
+        if (!entry) continue;
+        const what = typeof entry.what === "string" ? entry.what.trim() : "";
+        const why = typeof entry.why === "string" ? entry.why.trim() : "";
+        if (what || why) {
+          parsedDetails[k] = { what, why };
+        }
+      }
+      if (Object.keys(parsedDetails).length > 0) {
+        masteryDetails = parsedDetails;
+      }
+    }
     const mastery: MiniMasteryState = {
       assistedPct: typeof remoteMastery?.assisted_pct === "number" ? remoteMastery.assisted_pct : null,
       indepPct: this.liveIndepOverride !== null ? this.liveIndepOverride : rawIndep,
-      survival14dPct: typeof remoteMastery?.survival_14d_pct === "number" ? remoteMastery.survival_14d_pct : null
+      survival14dPct: typeof remoteMastery?.survival_14d_pct === "number" ? remoteMastery.survival_14d_pct : null,
+      ...(masteryDetails ? { details: masteryDetails } : {})
     };
 
     const activeDomains: MiniDomainChip[] = [];
