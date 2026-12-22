@@ -32,6 +32,7 @@ from .pq_run import SpoolDB, _write_secure_bytes, promptyq_home
 
 
 DEFAULT_SERVER_URL = "http://127.0.0.1:8765"
+DEFAULT_HOSTED_SERVER_URL = "https://v3.92-5-14-65.sslip.io"
 
 CLAUDE_HOOK_EVENTS: Tuple[str, ...] = (
     "UserPromptSubmit",
@@ -193,7 +194,7 @@ def resolve_token(cfg: Optional[Dict[str, Any]] = None) -> Optional[str]:
     if env_tok:
         return env_tok.strip()
     conf = cfg if cfg is not None else load_config()
-    tok = str(conf.get("token") or "").strip()
+    tok = str(conf.get("api_token") or conf.get("token") or "").strip()
     return tok or None
 
 

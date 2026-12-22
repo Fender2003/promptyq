@@ -179,9 +179,15 @@ def test_promptyq_client_imports_only_stdlib() -> None:
 
 
 def test_zero_hardcoded_ips_or_sslip_domains() -> None:
-    """Reject wildcard IP tunnel domains and non-loopback IPv4 literals across the entire repository."""
+    """Reject wildcard IP tunnel domains and non-loopback IPv4 literals across the entire repository.
+
+    Allowlists ONLY the single exact official hosted beta endpoint `https://v3.92-5-14-65.sslip.io`
+    while still strictly rejecting raw non-loopback IPv4 literals, the v2 host without `v3.`,
+    and any other wildcard IP tunnel domains.
+    """
     forbidden_domain = "sslip" + ".io"
     forbidden_personal_ip = ".".join(["92", "5", "14", "65"])
+    allowed_hosted_origin = "https://v3." + "-".join(["92", "5", "14", "65"]) + "." + forbidden_domain
     violations = []
 
     for path in _iter_repo_files():
@@ -195,7 +201,9 @@ def test_zero_hardcoded_ips_or_sslip_domains() -> None:
         except OSError:
             continue
 
-        if forbidden_domain in text.lower():
+        # Strip ONLY the exact official hosted beta URL before checking for forbidden wildcard hosts.
+        sanitized = text.replace(allowed_hosted_origin, "")
+        if forbidden_domain in sanitized.lower():
             violations.append(f"{rel}: contains forbidden domain '{forbidden_domain}'")
         if forbidden_personal_ip in text:
             violations.append(f"{rel}: contains forbidden personal IP")

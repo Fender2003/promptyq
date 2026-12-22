@@ -15,11 +15,12 @@ PROMPTYQ_HOME="${HOME:-}/.promptyq"
 INSTALL_DIR="${PROMPTYQ_HOME}/app"
 DIR_EXPLICIT=0
 SERVER_EXPLICIT=0
+DEFAULT_HOSTED_SERVER_URL="https://v3.92-5-14-65.sslip.io"
 if [[ -n "${PROMPTYQ_SERVER_URL:-}" ]]; then
   SERVER_URL="${PROMPTYQ_SERVER_URL}"
   SERVER_EXPLICIT=1
 else
-  SERVER_URL="http://127.0.0.1:8765"
+  SERVER_URL="${DEFAULT_HOSTED_SERVER_URL}"
 fi
 BRANCH="main"
 REPO_URL="https://github.com/Fender2003/promptyq.git"
@@ -36,13 +37,14 @@ Usage:
   install.sh [options]
 
 Options:
-  --server <url>    PromptyQ server URL (https://... or loopback http://127.0.0.1:8765)
+  --server <url>    PromptyQ server URL (default: https://v3.92-5-14-65.sslip.io)
+  --local           Point at a local self-hosted PromptyQ server (http://127.0.0.1:8765)
   --dir <path>      Clone/install directory (default: ~/.promptyq/app)
   --branch <name>   Git branch to install when cloning (default: main)
   --repo <url>      Git repository URL (default: https://github.com/Fender2003/promptyq.git)
-  --no-launch       Install everything without opening PromptyQ Mini / browser
-  --no-app          Skip compiling PromptyQ Mini.app on macOS (use browser /mini instead)
-  --uninstall       Remove client checkout, venv, Mini.app, and symlinks (keeps local config/spool)
+  --no-launch       Install everything without opening PromptyQ / browser
+  --no-app          Skip compiling PromptyQ.app on macOS (use browser /mini instead)
+  --uninstall       Remove client checkout, venv, PromptyQ.app, and symlinks (keeps local config/spool)
   --purge           With --uninstall, also delete ~/.promptyq config, registry, and SQLite spool
   -h, --help        Show this help message
 EOF
@@ -76,6 +78,11 @@ while [[ $# -gt 0 ]]; do
     --server=*)
       SERVER_URL="${1#--server=}"
       [[ -n "${SERVER_URL}" ]] || die "--server requires a URL"
+      SERVER_EXPLICIT=1
+      shift
+      ;;
+    --local)
+      SERVER_URL="http://127.0.0.1:8765"
       SERVER_EXPLICIT=1
       shift
       ;;
@@ -199,9 +206,13 @@ run_uninstall() {
     log_ok "Removed PromptyQ hooks and managed skills"
   fi
 
+  if [[ -d "${HOME}/Applications/PromptyQ.app" ]]; then
+    rm -rf "${HOME}/Applications/PromptyQ.app"
+    log_ok "Removed ${HOME}/Applications/PromptyQ.app"
+  fi
   if [[ -d "${HOME}/Applications/PromptyQ Mini.app" ]]; then
     rm -rf "${HOME}/Applications/PromptyQ Mini.app"
-    log_ok "Removed ${HOME}/Applications/PromptyQ Mini.app"
+    log_ok "Removed legacy ${HOME}/Applications/PromptyQ Mini.app"
   fi
 
   remove_symlink_if_ours "${HOME}/.local/bin/pq"
@@ -388,23 +399,47 @@ except Exception:
     if command -v swiftc >/dev/null 2>&1 && xcode-select -p >/dev/null 2>&1; then
       local build_script="${app_src}/scripts/build-mac-mini.sh"
       if [[ -f "${build_script}" ]]; then
-        log_info "Compiling native PromptyQ Mini.app locally (zero Gatekeeper warning)..."
+        log_info "Compiling native PromptyQ.app locally (zero Gatekeeper warning)..."
         if bash "${build_script}"; then
-          local built_app="${app_src}/macos-mini/dist/PromptyQ Mini.app"
+          local built_app="${app_src}/macos-mini/dist/PromptyQ.app"
           if [[ -d "${built_app}" ]]; then
+            # Ensure AppIcon.icns and bundled client are present inside the .app Resources
+            mkdir -p "${built_app}/Contents/Resources/client"
+            if [[ -f "${app_src}/macos-mini/AppIcon.icns" ]]; then
+              cp "${app_src}/macos-mini/AppIcon.icns" "${built_app}/Contents/Resources/AppIcon.icns"
+            elif [[ -f "${app_src}/scripts/generate_app_icon.py" ]]; then
+              "${venv_dir}/bin/python" "${app_src}/scripts/generate_app_icon.py" \
+                --out "${built_app}/Contents/Resources/AppIcon.icns" >/dev/null 2>&1 || true
+            fi
+            if [[ -d "${app_src}/promptyq_client" ]]; then
+              rm -rf "${built_app}/Contents/Resources/client/promptyq_client"
+              cp -R "${app_src}/promptyq_client" "${built_app}/Contents/Resources/client/promptyq_client"
+              find "${built_app}/Contents/Resources/client/promptyq_client" -name '__pycache__' -type d -exec rm -rf {} + 2>/dev/null || true
+              if [[ -f "${app_src}/promptyq_client/bootstrap_app.py" ]]; then
+                cp "${app_src}/promptyq_client/bootstrap_app.py" "${built_app}/Contents/Resources/client/bootstrap_app.py"
+              fi
+            fi
+            if command -v codesign >/dev/null 2>&1; then
+              codesign --force --deep --sign - "${built_app}" >/dev/null 2>&1 || true
+            fi
             if command -v pkill >/dev/null 2>&1; then
               pkill -x PromptyQMini >/dev/null 2>&1 || true
             fi
             mkdir -p "${HOME}/Applications"
-            rm -rf "${HOME}/Applications/PromptyQ Mini.app"
-            cp -R "${built_app}" "${HOME}/Applications/PromptyQ Mini.app"
+            rm -rf "${HOME}/Applications/PromptyQ.app"
+            # Clean up legacy PromptyQ Mini.app so there are no duplicate apps
+            if [[ -d "${HOME}/Applications/PromptyQ Mini.app" ]]; then
+              rm -rf "${HOME}/Applications/PromptyQ Mini.app"
+              log_ok "Removed legacy ${HOME}/Applications/PromptyQ Mini.app"
+            fi
+            cp -R "${built_app}" "${HOME}/Applications/PromptyQ.app"
             mac_app_installed=1
-            log_ok "Installed ${HOME}/Applications/PromptyQ Mini.app"
+            log_ok "Installed ${HOME}/Applications/PromptyQ.app"
           else
             log_warn "Build completed but ${built_app} was not found; use browser side panel at ${SERVER_URL}/mini."
           fi
         else
-          log_warn "Native PromptyQ Mini.app build failed; use browser side panel at ${SERVER_URL}/mini."
+          log_warn "Native PromptyQ.app build failed; use browser side panel at ${SERVER_URL}/mini."
         fi
       fi
     else
@@ -413,7 +448,7 @@ except Exception:
   fi
 
   if [[ "${NO_LAUNCH}" -eq 0 ]]; then
-    log_info "Opening PromptyQ Mini (${SERVER_URL}/mini)..."
+    log_info "Opening PromptyQ (${SERVER_URL}/mini)..."
     "${PROMPTYQ_HOME}/bin/pq" mini --url "${SERVER_URL}" || true
   fi
 
@@ -421,7 +456,7 @@ except Exception:
   printf '  Server     : %s\n' "${SERVER_URL}"
   printf '  Side panel : %s/mini\n' "${SERVER_URL}"
   if [[ "${mac_app_installed}" -eq 1 ]]; then
-    printf '  macOS app  : %s/Applications/PromptyQ Mini.app (press Cmd+Shift+P anywhere)\n' "${HOME}"
+    printf '  macOS app  : %s/Applications/PromptyQ.app (press Cmd+Shift+P anywhere)\n' "${HOME}"
   fi
   printf '  Next step  : cd <your-repo> && pq enable\n'
 

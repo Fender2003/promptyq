@@ -1,10 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="374 241 820 820" fill="currentColor">
-  <path fill-rule="evenodd" d="M605 274 L687 363 L784 329 L880 363 L962 274 L1003 425 L1003 727 L948 918 L784 1028 L619 918 L565 727 L565 425 Z
-    M681 411 L765 459 L765 555 L681 603 L597 555 L597 459 Z
-    M887 411 L971 459 L971 555 L887 603 L803 555 L803 459 Z
-    M784 528 L825 597 L784 679 L743 597 Z
-    M647 734 L784 802 L921 734 L921 768 L784 839 L647 768 Z
-    M674 820 L784 880 L893 820 L893 852 L784 913 L674 852 Z
-    M708 903 L784 949 L859 903 L859 931 L784 978 L708 931 Z"/>
-  <path d="M681 469 L722 493 L722 535 L681 559 L640 535 L640 493 Z M887 469 L928 493 L928 535 L887 559 L846 535 L846 493 Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 40 40" fill="none">
+  <rect x="6" y="6" width="28" height="28" rx="8.5" stroke="currentColor" stroke-width="3.4"/>
+  <path d="M21 21L32.5 32.5" stroke="currentColor" stroke-width="3.6" stroke-linecap="square"/>
+  <circle cx="15.5" cy="15.5" r="2.3" fill="currentColor"/>
 </svg>
