@@ -29,6 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import time
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
+from urllib.parse import urlparse
 
 from .git_snapshot import project_identity
 from .pq_hooks import (
@@ -230,6 +231,11 @@ class TailerOffsetDB:
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (agent, session_id, message_id)
                 );
+
+                CREATE TABLE IF NOT EXISTS meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
                 """
             )
 
@@ -392,6 +398,57 @@ class TailerOffsetDB:
             return _exec(conn)
         with self._connect() as own_conn:
             return _exec(own_conn)
+
+    @staticmethod
+    def _normalize_server_url(server_url: str) -> str:
+        cleaned = str(server_url or "").strip()
+        if not cleaned:
+            return ""
+        try:
+            parsed = urlparse(cleaned)
+        except ValueError:
+            return cleaned.rstrip("/").lower()
+        if parsed.scheme and parsed.netloc:
+            path = parsed.path.rstrip("/")
+            return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}{path}"
+        return cleaned.rstrip("/").lower()
+
+    def sync_server_url(self, server_url: str) -> bool:
+        """Scope saved offsets to ``server_url``; clear offsets when switching servers.
+
+        Returns ``True`` if a different server URL was previously stored and ``file_offsets``
+        (and ``seen_message_usage``) were cleared, or ``False`` if unchanged or first recorded.
+        """
+        normalized = self._normalize_server_url(server_url)
+        if not normalized:
+            return False
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM meta WHERE key = ?",
+                ("server_url",),
+            ).fetchone()
+            if row is None:
+                conn.execute(
+                    "INSERT INTO meta(key, value) VALUES (?, ?)",
+                    ("server_url", normalized),
+                )
+                return False
+            prev = self._normalize_server_url(str(row["value"] or ""))
+            if not prev:
+                conn.execute(
+                    "UPDATE meta SET value = ? WHERE key = ?",
+                    (normalized, "server_url"),
+                )
+                return False
+            if prev == normalized:
+                return False
+            conn.execute("DELETE FROM file_offsets")
+            conn.execute("DELETE FROM seen_message_usage")
+            conn.execute(
+                "UPDATE meta SET value = ? WHERE key = ?",
+                (normalized, "server_url"),
+            )
+            return True
 
     def reset_project_offsets(
         self,
@@ -4094,6 +4151,7 @@ def tail_once(
     sender: Optional[Callable[[str, bytes, float], None]] = None,
     user_id: Optional[str] = None,
     since_days: Optional[float] = None,
+    max_age_days: Optional[int] = None,
     only_enabled_projects: bool = False,
     bookmark_only: bool = False,
     project_id_filter: Optional[str] = None,
@@ -4114,6 +4172,10 @@ def tail_once(
         since_days=since_days,
     )
 
+    max_age_cutoff: Optional[float] = None
+    if max_age_days is not None and max_age_days > 0:
+        max_age_cutoff = time.time() - float(max_age_days) * 86400.0
+
     cwd_project_cache: Dict[Tuple[str, str], Dict[str, Any]] = {}
     enabled_cache: Dict[Tuple[str, str], bool] = {}
     registry_snapshot: Optional[Dict[str, Any]] = None
@@ -4124,11 +4186,19 @@ def tail_once(
     for idx, (agent, path) in enumerate(files, start=1):
         if progress_cb is not None:
             progress_cb(idx, total_files, agent, path)
-        if project_id_filter and not bookmark_only:
+        file_bookmark_only = bookmark_only
+        if not file_bookmark_only and max_age_cutoff is not None:
+            try:
+                file_mtime = path.stat().st_mtime
+            except OSError:
+                file_mtime = None
+            if file_mtime is not None and file_mtime < max_age_cutoff:
+                file_bookmark_only = True
+        if project_id_filter and not file_bookmark_only:
             peek_pid = _peek_transcript_project_id(agent, path, odb, cwd_project_cache)
             if peek_pid and peek_pid != project_id_filter:
                 continue
-        if only_enabled_projects and not bookmark_only:
+        if only_enabled_projects and not file_bookmark_only:
             try:
                 st = path.stat()
                 cp = odb.get_checkpoint(path)
@@ -4171,7 +4241,7 @@ def tail_once(
                 user_id=uid,
                 cwd_cache=cwd_project_cache,
                 only_enabled_projects=only_enabled_projects,
-                bookmark_only=bookmark_only,
+                bookmark_only=file_bookmark_only,
                 project_id_filter=project_id_filter,
                 home_dir=home_dir,
                 registry_snapshot=registry_snapshot,
@@ -4185,7 +4255,7 @@ def tail_once(
                 user_id=uid,
                 cwd_cache=cwd_project_cache,
                 only_enabled_projects=only_enabled_projects,
-                bookmark_only=bookmark_only,
+                bookmark_only=file_bookmark_only,
                 project_id_filter=project_id_filter,
                 home_dir=home_dir,
                 registry_snapshot=registry_snapshot,
@@ -4199,7 +4269,7 @@ def tail_once(
                 user_id=uid,
                 cwd_cache=cwd_project_cache,
                 only_enabled_projects=only_enabled_projects,
-                bookmark_only=bookmark_only,
+                bookmark_only=file_bookmark_only,
                 project_id_filter=project_id_filter,
                 home_dir=home_dir,
                 registry_snapshot=registry_snapshot,
