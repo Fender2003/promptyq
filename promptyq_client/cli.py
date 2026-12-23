@@ -20,11 +20,11 @@ import webbrowser
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
 
 from . import __version__
-from .git_snapshot import project_identity
+from .git_snapshot import _scope as _git_scope, project_identity
 from .pq_hooks import (
     AGENT_HOOK_EVENTS,
     DEFAULT_HOSTED_SERVER_URL,
@@ -115,6 +115,16 @@ class _Style:
 def _make_style() -> _Style:
     no_color = bool(os.environ.get("NO_COLOR")) or not sys.stdout.isatty()
     return _Style(color=not no_color)
+
+
+def _use_ascii_symbols() -> bool:
+    """Return True when stdout cannot safely encode box/block Unicode glyphs (e.g. legacy Windows CMD)."""
+    enc = (getattr(sys.stdout, "encoding", None) or "").lower()
+    if os.name == "nt" and "utf" not in enc:
+        return True
+    if enc and "utf" not in enc and enc not in {"utf8", "utf-8", "utf_8"}:
+        return True
+    return False
 
 
 def _parse_agents_arg(raw: str | None) -> List[str]:
@@ -934,6 +944,264 @@ def _cmd_hook(args: argparse.Namespace, _st: _Style) -> int:
     return run_hook_stdin(agent=agent, event_override=event)
 
 
+def _fmt_score_bar(score: Optional[int], *, width: int = 10, ascii_only: bool = False) -> str:
+    fill_ch = "#" if ascii_only else "█"
+    empty_ch = "-" if ascii_only else "░"
+    if score is None:
+        return empty_ch * width
+    filled = max(0, min(width, int(round((float(score) / 100.0) * width))))
+    return (fill_ch * filled) + (empty_ch * (width - filled))
+
+
+def _style_score_value(score: Optional[int], label: str, st: _Style) -> str:
+    if score is None:
+        return st.dim(label)
+    if score >= 80:
+        return st.green(label)
+    if score >= 65:
+        return st.cyan(label)
+    return st.yellow(label)
+
+
+def _fmt_compact_tokens(count: int) -> str:
+    val = max(0, int(count or 0))
+    if val >= 1_000_000:
+        return f"{val / 1_000_000.0:.1f}M"
+    if val >= 10_000:
+        return f"{int(round(val / 1000.0))}k"
+    if val >= 1_000:
+        tenths = round(val / 1000.0, 1)
+        return f"{int(tenths)}k" if tenths == int(tenths) else f"{tenths:.1f}k"
+    return str(val)
+
+
+def _ascii_safe_text(text: str) -> str:
+    """Transliterate common typographic punctuation to ASCII for non-UTF-8 Windows consoles."""
+    cleaned = (
+        text.replace("\u2014", "--")
+        .replace("\u2013", "-")
+        .replace("\u2192", "->")
+        .replace("\u00b7", "-")
+        .replace("\u2018", "'")
+        .replace("\u2019", "'")
+        .replace("\u201c", '"')
+        .replace("\u201d", '"')
+        .replace("\u2026", "...")
+    )
+    return cleaned.encode("ascii", "replace").decode("ascii")
+
+
+def _format_score_report(data: Dict[str, Any], st: _Style, *, ascii_only: bool = False) -> str:
+    """Render a calm, cross-OS terminal summary from a GET /api/v3/me/mini payload."""
+    sep = " - " if ascii_only else " · "
+    rule = ("-" * 58) if ascii_only else ("─" * 58)
+    warn_icon = "[!]" if ascii_only else "▲"
+    arrow = "->" if ascii_only else "→"
+
+    proj_obj = data.get("project") if isinstance(data.get("project"), dict) else {}
+    proj_name = _strip_control_chars(proj_obj.get("name")) or _strip_control_chars(proj_obj.get("id")) or "No active project"
+    agent_label = _strip_control_chars(proj_obj.get("agent")) or "Unknown"
+    branch = _strip_control_chars(proj_obj.get("branch"))
+
+    coach = data.get("coach_view") if isinstance(data.get("coach_view"), dict) else {}
+    tokens_obj = data.get("tokens") if isinstance(data.get("tokens"), dict) else {}
+    mastery = data.get("mastery") if isinstance(data.get("mastery"), dict) else {}
+    domains = data.get("active_domains") if isinstance(data.get("active_domains"), list) else []
+    th = coach.get("thread_health") if isinstance(coach.get("thread_health"), dict) else {}
+
+    prompts_total = int(coach.get("prompts_total") or 0)
+    prompts_today = int(coach.get("prompts_today") or 0)
+    window_days = int(coach.get("window_days") or 7)
+    prompt_word = "prompt" if prompts_total == 1 else "prompts"
+    prompt_summary = f"{prompts_total} {prompt_word} ({window_days}d"
+    if prompts_today > 0:
+        prompt_summary += f", {prompts_today} today"
+    prompt_summary += ")"
+
+    header_meta = [agent_label, prompt_summary]
+    if branch:
+        header_meta.append(f"branch: {branch}")
+
+    lines: List[str] = [
+        st.bold(st.cyan(f"PromptyQ Score{sep}{proj_name}")),
+        st.dim(f"  {sep.join(header_meta)}"),
+        st.dim(rule),
+    ]
+
+    # Context Polluted Alert (if active)
+    th_status = str(th.get("status") or "").strip().lower()
+    is_polluted = th_status == "polluted" or bool(th.get("context_polluted"))
+    if is_polluted:
+        alert_txt = _strip_control_chars(th.get("alert")) or "Context pollution detected — consider compacting or starting a fresh chat."
+        action_cmd = _strip_control_chars(th.get("action_cmd"))
+        lines.append(st.red(f"  {warn_icon} CONTEXT POLLUTED: {alert_txt}"))
+        if action_cmd:
+            lines.append(st.yellow(f"      Recommended: {action_cmd}"))
+        lines.append(st.dim(rule))
+
+    # Craft Score & Efficiency
+    raw_craft = coach.get("overall_score")
+    craft_score: Optional[int] = int(round(float(raw_craft))) if isinstance(raw_craft, (int, float)) and not isinstance(raw_craft, bool) else None
+    raw_delta = coach.get("overall_delta")
+    delta_str = ""
+    if isinstance(raw_delta, (int, float)) and not isinstance(raw_delta, bool) and int(round(raw_delta)) != 0:
+        d_int = int(round(raw_delta))
+        delta_str = f" ({'+' if d_int > 0 else ''}{d_int})"
+
+    raw_eff = coach.get("efficiency_score")
+    eff_score: Optional[int] = int(round(float(raw_eff))) if isinstance(raw_eff, (int, float)) and not isinstance(raw_eff, bool) else None
+    raw_waste = coach.get("waste_pct")
+    waste_val = int(round(float(raw_waste))) if isinstance(raw_waste, (int, float)) and not isinstance(raw_waste, bool) else 0
+    raw_cache = coach.get("kv_cache_hit_pct")
+    if raw_cache is None:
+        raw_cache = tokens_obj.get("kv_cache_hit_pct")
+    cache_str = (
+        f"{int(round(float(raw_cache)))}%"
+        if isinstance(raw_cache, (int, float)) and not isinstance(raw_cache, bool)
+        else "--"
+    )
+    tokens_saved = int(coach.get("tokens_saved") or tokens_obj.get("pq_run_tokens_saved") or 0)
+
+    craft_txt = f"{craft_score:>3d}/100{delta_str}" if craft_score is not None else " --/100"
+    eff_txt = f"{eff_score:>3d}/100" if eff_score is not None else " --/100"
+    eff_meta_parts = [f"waste {waste_val}%", f"cache {cache_str}"]
+    if tokens_saved > 0:
+        eff_meta_parts.append(f"saved {_fmt_compact_tokens(tokens_saved)} tok")
+
+    lines.append(f"  Craft Score  : {_style_score_value(craft_score, craft_txt, st)}")
+    lines.append(
+        f"  Efficiency   : {_style_score_value(eff_score, eff_txt, st)}  "
+        + st.dim(f"({', '.join(eff_meta_parts)})")
+    )
+
+    # 5 Core Habits
+    default_habits = [
+        ("prompt_clarity", "Prompt Clarity"),
+        ("plan_scope", "Plan & Scope"),
+        ("testing_debug", "Testing & Debug"),
+        ("security_quality", "Security & Quality"),
+        ("token_context", "Token & Context"),
+    ]
+    cat_by_key: Dict[str, Dict[str, Any]] = {}
+    raw_cats = coach.get("categories")
+    if isinstance(raw_cats, list):
+        for item in raw_cats:
+            if isinstance(item, dict) and item.get("key"):
+                cat_by_key[str(item["key"])] = item
+
+    lines.append("")
+    lines.append(st.bold("  5 Core Habits"))
+    for key, fallback_label in default_habits:
+        cat = cat_by_key.get(key) or {}
+        label = _strip_control_chars(cat.get("label")) or fallback_label
+        raw_sc = cat.get("score")
+        sc: Optional[int] = int(round(float(raw_sc))) if isinstance(raw_sc, (int, float)) and not isinstance(raw_sc, bool) else None
+        bar = _fmt_score_bar(sc, width=10, ascii_only=ascii_only)
+        sc_txt = f"{sc:>3d}/100" if sc is not None else " --/100"
+        lines.append(f"    {label:<18s} {_style_score_value(sc, bar, st)}  {_style_score_value(sc, sc_txt, st)}")
+
+    # Project Mastery & Active Domains
+    def _fmt_pct(val: Any) -> str:
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return f"{int(round(float(val)))}%"
+        return "--"
+
+    assisted_txt = _fmt_pct(mastery.get("assisted_pct"))
+    solo_txt = _fmt_pct(mastery.get("indep_pct"))
+    surv_txt = _fmt_pct(mastery.get("survival_14d_pct"))
+    raw_t2g = th.get("avg_turns_to_green")
+    t2g_txt = f"{float(raw_t2g):.1f}" if isinstance(raw_t2g, (int, float)) and not isinstance(raw_t2g, bool) else "--"
+
+    lines.append("")
+    lines.append(st.bold("  Project Mastery"))
+    lines.append(
+        f"    AI-Assisted: {st.bold(f'{assisted_txt:<6s}')}  Verified Solo: {st.bold(f'{solo_txt:<6s}')}"
+    )
+    lines.append(
+        f"    14d Survival: {st.bold(f'{surv_txt:<5s}')}  Turns to Green: {st.bold(t2g_txt)}"
+    )
+
+    domain_labels: List[str] = []
+    for d in domains[:6]:
+        if isinstance(d, dict):
+            d_name = _strip_control_chars(d.get("name")) or _strip_control_chars(d.get("pack_id"))
+            if not d_name:
+                continue
+            gaps = int(d.get("gap_count") or 0)
+            domain_labels.append(f"{d_name} ({gaps} gap{'s' if gaps != 1 else ''})" if gaps > 0 else d_name)
+    domains_txt = ", ".join(domain_labels) if domain_labels else "none yet"
+    lines.append(f"    Active Domains: {domains_txt}")
+
+    next_focus = coach.get("next_focus") if isinstance(coach.get("next_focus"), dict) else {}
+    focus_txt = _strip_control_chars(next_focus.get("text"))
+    if focus_txt:
+        lines.append("")
+        lines.append(f"  {st.cyan(arrow)} Next Focus: {focus_txt}")
+
+    rendered = "\n".join(lines)
+    return _ascii_safe_text(rendered) if ascii_only else rendered
+
+
+def _cmd_score(args: argparse.Namespace, st: _Style) -> int:
+    cfg = load_config()
+    server_url = (args.server or "").strip().rstrip("/") if args.server else resolve_server_url(cfg)
+    if not is_safe_endpoint(server_url):
+        msg = f"refusing insecure remote HTTP URL '{server_url}'. Use https:// or http://127.0.0.1."
+        if args.json:
+            print(json.dumps({"ok": False, "error": msg, "server_url": server_url}, indent=2, sort_keys=True))
+        else:
+            print(st.red(f"error: {msg}"), file=sys.stderr)
+        return 2
+
+    token = resolve_token(cfg)
+    parsed_srv = urlparse(server_url)
+    if not token and parsed_srv.scheme == "https" and not _is_loopback_url(server_url):
+        ensure_anonymous_auth(server_url, cfg, install_method="cli", save=True)
+        token = resolve_token(cfg)
+
+    project_id = (args.project or "").strip() if args.project else ""
+    if not project_id:
+        target_dir = str(Path(args.project_dir or os.getcwd()).expanduser().resolve())
+        git_root, _, _ = _git_scope(target_dir)
+        proj = project_identity(target_dir)
+        if git_root or is_project_enabled(proj["id"], cwd=target_dir):
+            project_id = proj["id"]
+
+    days = max(1, min(90, int(args.days or 7)))
+    params: Dict[str, Any] = {"days": days}
+    if project_id:
+        params["project_id"] = project_id
+    url = f"{server_url}/api/v3/me/mini?{urlencode(params)}"
+
+    status, data, err = _http_get_json(url, timeout=6.0, token=token or None)
+    if err is not None or not (200 <= status < 300) or not isinstance(data, dict):
+        err_msg = err or f"HTTP {status}"
+        if args.json:
+            print(
+                json.dumps(
+                    {"ok": False, "status": status, "error": err_msg, "url": url},
+                    indent=2,
+                    sort_keys=True,
+                )
+            )
+            return 1
+        if status in (401, 403):
+            print(
+                st.red(f"error: authentication required for {server_url} ({err_msg}). Run `pq init` or `pq login`."),
+                file=sys.stderr,
+            )
+        else:
+            print(st.red(f"error: could not fetch scores from {server_url}: {err_msg}"), file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(data, indent=2, sort_keys=True))
+        return 0
+
+    print(_format_score_report(data, st, ascii_only=_use_ascii_symbols()))
+    return 0
+
+
 def _cmd_mini(args: argparse.Namespace, st: _Style) -> int:
     project_dir = Path(args.project_dir or os.getcwd()).expanduser().resolve()
     proj = project_identity(str(project_dir))
@@ -1446,6 +1714,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_hk.add_argument("--event", default=None)
     p_hk.add_argument("--phase", default=None, choices=("pre", "post", "turn"))
     p_hk.set_defaults(handler=_cmd_hook)
+
+    # pq score (terminal Craft, Efficiency & Mastery viewer for all OS)
+    p_sc = sub.add_parser(
+        "score",
+        aliases=["scores"],
+        help="Show Craft Score, Efficiency, 5 Core Habits, and Project Mastery in your terminal.",
+    )
+    p_sc.add_argument("--project", "-p", default=None, help="Project ID (default: current git repo or active project).")
+    p_sc.add_argument("--project-dir", default=None, help="Directory to resolve git project identity from.")
+    p_sc.add_argument("--days", type=int, default=7, help="Rolling evaluation window in days (1-90, default: 7).")
+    p_sc.add_argument("--server", default=None, help="Override server URL.")
+    p_sc.add_argument("--json", action="store_true", help="Emit raw /api/v3/me/mini JSON output.")
+    p_sc.set_defaults(handler=_cmd_score)
 
     # pq mini
     p_mini = sub.add_parser("mini", help="Launch PromptyQ Mini.app (macOS) or open <server_url>/mini in browser.")

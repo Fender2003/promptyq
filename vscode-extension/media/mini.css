@@ -1,55 +1,55 @@
 /* PromptyQ VS Code / Cursor Mini-Sidebar Stylesheet (media/mini.css)
- * Calm, restrained 3-tone palette (Cool Graphite/Paper + Muted Sage + Dusty Slate-Rose),
+ * Refined Nordic Midnight-Blue palette (deep midnight navy + refined cobalt-steel + restrained sage + muted slate-rose),
  * aligned 1-to-1 with /mini streamlined Side Panel across dark and light VS Code themes.
  */
 :root {
-  --pq-bg: var(--vscode-sideBar-background, #0e1014);
-  --pq-surface: var(--vscode-editor-background, #151820);
-  --pq-subtle: var(--vscode-textCodeBlock-background, #1c202a);
-  --pq-fg: var(--vscode-sideBar-foreground, var(--vscode-editor-foreground, #e7ebf1));
-  --pq-muted: var(--vscode-descriptionForeground, #828ea3);
-  --pq-border: var(--vscode-sideBarSectionHeader-border, var(--vscode-panel-border, rgba(255, 255, 255, 0.08)));
-  --pq-border-strong: var(--vscode-panel-border, rgba(255, 255, 255, 0.15));
-  --pq-hover: var(--vscode-list-hoverBackground, #232836);
-  --pq-focus: var(--vscode-focusBorder, rgba(118, 150, 184, 0.45));
-  --pq-secondary-bg: var(--vscode-button-secondaryBackground, rgba(255, 255, 255, 0.07));
+  --pq-bg: var(--vscode-sideBar-background, #0b1120);
+  --pq-surface: var(--vscode-editor-background, #111a2e);
+  --pq-subtle: var(--vscode-textCodeBlock-background, #17233d);
+  --pq-fg: var(--vscode-sideBar-foreground, var(--vscode-editor-foreground, #ecf2fc));
+  --pq-muted: var(--vscode-descriptionForeground, #7e97bd);
+  --pq-border: var(--vscode-sideBarSectionHeader-border, var(--vscode-panel-border, rgba(104, 152, 224, 0.18)));
+  --pq-border-strong: var(--vscode-panel-border, rgba(104, 152, 224, 0.34));
+  --pq-hover: var(--vscode-list-hoverBackground, #1e2d4d);
+  --pq-focus: var(--vscode-focusBorder, rgba(93, 146, 220, 0.45));
+  --pq-secondary-bg: var(--vscode-button-secondaryBackground, rgba(104, 152, 224, 0.10));
   --pq-secondary-fg: var(--vscode-button-secondaryForeground, var(--pq-fg));
-  --pq-primary-bg: #e7ebf1;
-  --pq-primary-hover: #ffffff;
-  --pq-primary-fg: #0e1014;
-  --pq-neutral-bar: #7696b8;
-  --pq-neutral-score: #c9d6e6;
-  --pq-good: #62aa8e;
-  --pq-good-soft: rgba(98, 170, 142, 0.10);
-  --pq-good-border: rgba(98, 170, 142, 0.24);
-  --pq-low: #cc747a;
-  --pq-low-soft: rgba(204, 116, 122, 0.09);
-  --pq-low-border: rgba(204, 116, 122, 0.22);
+  --pq-primary-bg: #5d92dc;
+  --pq-primary-hover: #74a5e8;
+  --pq-primary-fg: #08101f;
+  --pq-neutral-bar: #5d92dc;
+  --pq-neutral-score: #c5daf7;
+  --pq-good: #4ea885;
+  --pq-good-soft: rgba(78, 168, 133, 0.11);
+  --pq-good-border: rgba(78, 168, 133, 0.28);
+  --pq-low: #c96d7a;
+  --pq-low-soft: rgba(201, 109, 122, 0.10);
+  --pq-low-border: rgba(201, 109, 122, 0.26);
   --pq-mono: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, monospace);
 }
 
 body.vscode-light,
 body.vscode-high-contrast-light {
-  --pq-bg: var(--vscode-sideBar-background, #f4f5f7);
+  --pq-bg: var(--vscode-sideBar-background, #f1f5fb);
   --pq-surface: var(--vscode-editor-background, #ffffff);
-  --pq-subtle: var(--vscode-textCodeBlock-background, #eef0f4);
-  --pq-fg: var(--vscode-sideBar-foreground, var(--vscode-editor-foreground, #131822));
-  --pq-muted: var(--vscode-descriptionForeground, #5c687b);
-  --pq-border: var(--vscode-sideBarSectionHeader-border, var(--vscode-panel-border, rgba(15, 23, 42, 0.09)));
-  --pq-border-strong: var(--vscode-panel-border, rgba(15, 23, 42, 0.16));
-  --pq-hover: var(--vscode-list-hoverBackground, #e6e9ef);
-  --pq-focus: var(--vscode-focusBorder, rgba(91, 118, 145, 0.35));
-  --pq-primary-bg: #131822;
-  --pq-primary-hover: #252e3f;
+  --pq-subtle: var(--vscode-textCodeBlock-background, #e6eef9);
+  --pq-fg: var(--vscode-sideBar-foreground, var(--vscode-editor-foreground, #0e1b33));
+  --pq-muted: var(--vscode-descriptionForeground, #526a8f);
+  --pq-border: var(--vscode-sideBarSectionHeader-border, var(--vscode-panel-border, rgba(37, 78, 140, 0.12)));
+  --pq-border-strong: var(--vscode-panel-border, rgba(37, 78, 140, 0.24));
+  --pq-hover: var(--vscode-list-hoverBackground, #dae6f6);
+  --pq-focus: var(--vscode-focusBorder, rgba(51, 102, 173, 0.35));
+  --pq-primary-bg: #2b5b9e;
+  --pq-primary-hover: #214a85;
   --pq-primary-fg: #ffffff;
-  --pq-neutral-bar: #5b7691;
-  --pq-neutral-score: #2a3e52;
-  --pq-good: #2b6e58;
-  --pq-good-soft: rgba(43, 110, 88, 0.08);
-  --pq-good-border: rgba(43, 110, 88, 0.22);
-  --pq-low: #9b464c;
-  --pq-low-soft: rgba(155, 70, 76, 0.06);
-  --pq-low-border: rgba(155, 70, 76, 0.20);
+  --pq-neutral-bar: #3366ad;
+  --pq-neutral-score: #1d4278;
+  --pq-good: #267358;
+  --pq-good-soft: rgba(38, 115, 88, 0.09);
+  --pq-good-border: rgba(38, 115, 88, 0.24);
+  --pq-low: #a84654;
+  --pq-low-soft: rgba(168, 70, 84, 0.07);
+  --pq-low-border: rgba(168, 70, 84, 0.22);
 }
 
 *, *::before, *::after {
@@ -677,9 +677,12 @@ input:focus-visible {
   color: inherit;
   font: inherit;
   text-align: left;
+  width: 100%;
   cursor: pointer;
   display: flex;
   flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
   gap: 4px;
   min-width: 0;
   transition: background 0.12s ease;

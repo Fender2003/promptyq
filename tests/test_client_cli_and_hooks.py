@@ -974,3 +974,196 @@ def test_pq_init_default_hosted_url_vs_local_flag(
     capsys.readouterr()
 
 
+# --------------------------------------------------------------------------------------
+# 8. Windows `install.ps1`, Cross-OS `pq score`, and macOS Swift Cache-Busting
+# --------------------------------------------------------------------------------------
+
+def test_windows_install_ps1_ps51_compatible_and_features() -> None:
+    import re
+
+    repo_root = Path(__file__).resolve().parent.parent
+    ps1_path = repo_root / "install.ps1"
+    assert ps1_path.is_file(), "install.ps1 must exist at repo root"
+    text = ps1_path.read_text(encoding="utf-8")
+
+    # Defaults to hosted beta server
+    assert 'https://v3.92-5-14-65.sslip.io' in text
+
+    # Supports -Server, -Local, -Uninstall, -Purge parameters
+    for param in ("[string]$Server", "[switch]$Local", "[switch]$Uninstall", "[switch]$Purge"):
+        assert param in text, f"Missing parameter {param} in install.ps1"
+
+    # Creates pq.cmd and pq-run.cmd shims
+    assert "pq.cmd" in text
+    assert "pq-run.cmd" in text
+    assert "promptyq_client.cli" in text
+    assert "promptyq_client.pq_run" in text
+
+    # PowerShell 5.1 compatibility: strip string literals & comments, then assert zero && or || pipeline chainers
+    stripped_lines: List[str] = []
+    in_block_comment = False
+    in_here_string = False
+    for raw_line in text.splitlines():
+        line = raw_line
+        if in_block_comment:
+            if "#>" in line:
+                in_block_comment = False
+            continue
+        if line.strip().startswith("<#"):
+            in_block_comment = True
+            continue
+        if in_here_string:
+            if line.strip() in ('"@', "'@"):
+                in_here_string = False
+            continue
+        if line.rstrip().endswith('@"') or line.rstrip().endswith("@'"):
+            in_here_string = True
+            continue
+        # Remove quoted strings before checking operators
+        no_strings = re.sub(r'"(?:``|\\"|[^"])*"', '""', line)
+        no_strings = re.sub(r"'(?:''|[^'])*'", "''", no_strings)
+        no_comments = no_strings.split("#", 1)[0]
+        stripped_lines.append(no_comments)
+
+    code_only = "\n".join(stripped_lines)
+    assert "&&" not in code_only, "PowerShell 5.1 does not support && pipeline chain operator"
+    assert "||" not in code_only, "PowerShell 5.1 does not support || pipeline chain operator"
+
+
+def test_pq_score_json_formatted_polluted_and_cp1252_ascii_fallback(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    sample_payload: Dict[str, Any] = {
+        "project": {"id": "proj-score-1", "name": "payments-api", "agent": "Claude Code", "branch": "feat/all-os"},
+        "coach_view": {
+            "overall_score": 86,
+            "overall_delta": 5,
+            "efficiency_score": 79,
+            "waste_pct": 14,
+            "kv_cache_hit_pct": 83,
+            "tokens_saved": 12400,
+            "prompts_total": 11,
+            "prompts_today": 3,
+            "window_days": 7,
+            "categories": [
+                {"key": "prompt_clarity", "label": "Prompt Clarity", "score": 88},
+                {"key": "plan_scope", "label": "Plan & Scope", "score": 82},
+                {"key": "testing_debug", "label": "Testing & Debug", "score": 90},
+                {"key": "security_quality", "label": "Security & Quality", "score": 85},
+                {"key": "token_context", "label": "Token & Context", "score": 74},
+            ],
+            "thread_health": {
+                "status": "polluted",
+                "context_polluted": True,
+                "alert": "3-turn retry loop on auth.py — compact recommended.",
+                "action_cmd": "/compact",
+                "avg_turns_to_green": 1.8,
+            },
+            "next_focus": {"text": "Add explicit edge-case test before refactoring."},
+        },
+        "tokens": {"kv_cache_hit_pct": 83, "pq_run_tokens_saved": 12400},
+        "mastery": {"assisted_pct": 84, "indep_pct": 71, "survival_14d_pct": 93},
+        "active_domains": [
+            {"pack_id": "auth", "name": "Auth & Sessions", "gap_count": 1},
+            {"pack_id": "sql", "name": "SQL & Persistence", "gap_count": 0},
+        ],
+    }
+
+    monkeypatch.setattr(
+        cli,
+        "_http_get_json",
+        lambda url, timeout=6.0, token=None: (200, sample_payload, None),
+    )
+
+    # 1) --json mode returns raw payload
+    rc_json = cli.main(["score", "--server", "https://promptyq.example.com", "--project", "proj-score-1", "--json"])
+    assert rc_json == 0
+    parsed = json.loads(capsys.readouterr().out)
+    assert parsed["project"]["name"] == "payments-api"
+    assert parsed["coach_view"]["overall_score"] == 86
+    assert parsed["coach_view"]["thread_health"]["status"] == "polluted"
+
+    # 2) Formatted UTF-8 terminal summary includes Craft Score, Efficiency, 5 Core Habits, Project Mastery, Active Domains, Context Polluted alert
+    rc_fmt = cli.main(["score", "--server", "https://promptyq.example.com", "--project", "proj-score-1"])
+    assert rc_fmt == 0
+    out_fmt = capsys.readouterr().out
+    for expected in (
+        "PromptyQ Score",
+        "payments-api",
+        "CONTEXT POLLUTED",
+        "3-turn retry loop on auth.py",
+        "/compact",
+        "Craft Score",
+        "86/100 (+5)",
+        "Efficiency",
+        "79/100",
+        "waste 14%",
+        "cache 83%",
+        "5 Core Habits",
+        "Prompt Clarity",
+        "Plan & Scope",
+        "Testing & Debug",
+        "Security & Quality",
+        "Token & Context",
+        "Project Mastery",
+        "AI-Assisted:",
+        "84%",
+        "Verified Solo:",
+        "71%",
+        "14d Survival:",
+        "93%",
+        "Turns to Green:",
+        "1.8",
+        "Active Domains:",
+        "Auth & Sessions (1 gap)",
+        "SQL & Persistence",
+        "Next Focus:",
+    ):
+        assert expected in out_fmt, f"Missing {expected!r} in `pq score` output:\n{out_fmt}"
+
+    # 3) Pure ASCII fallback when stdout encoding is cp1252 (legacy Windows CMD)
+    class _Cp1252Stdout(io.StringIO):
+        encoding = "cp1252"
+
+    fake_stdout = _Cp1252Stdout()
+    monkeypatch.setattr(sys, "stdout", fake_stdout)
+    assert cli._use_ascii_symbols() is True
+    rc_ascii = cli.main(["score", "--server", "https://promptyq.example.com", "--project", "proj-score-1"])
+    assert rc_ascii == 0
+    ascii_out = fake_stdout.getvalue()
+    assert ascii_out.isascii(), f"Expected pure ASCII output under cp1252, got non-ASCII chars in:\n{ascii_out}"
+    assert "[!] CONTEXT POLLUTED:" in ascii_out
+    assert "Craft Score" in ascii_out
+    assert "Prompt Clarity" in ascii_out
+    assert "Project Mastery" in ascii_out
+    assert "#" in ascii_out
+
+
+def test_macos_mini_swift_user_agent_cache_clear_and_midnight_navy() -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    swift_path = repo_root / "macos-mini" / "Sources" / "main.swift"
+    assert swift_path.is_file()
+    src = swift_path.read_text(encoding="utf-8")
+
+    # Sets PromptyQMini/3.3.1 user agent / version
+    assert 'applicationNameForUserAgent = "PromptyQMini/3.3.1"' in src
+    assert 'defaultVersion = "3.3.1"' in src
+
+    # Clears WKWebView disk and memory caches
+    assert "WKWebsiteDataTypeDiskCache" in src
+    assert "WKWebsiteDataTypeMemoryCache" in src
+    assert "WKWebsiteDataStore.default().removeData" in src
+
+    # Ignores local cache data when loading
+    assert ".reloadIgnoringLocalCacheData" in src
+
+    # Midnight-navy backing (#0b1120 -> srgbRed: 11.0 / 255.0, green: 17.0 / 255.0, blue: 32.0 / 255.0)
+    assert "srgbRed: 11.0 / 255.0" in src
+    assert "green: 17.0 / 255.0" in src
+    assert "blue: 32.0 / 255.0" in src
+    assert "underPageBackgroundColor" in src
+
+
+
