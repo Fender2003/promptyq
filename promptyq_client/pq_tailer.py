@@ -63,10 +63,94 @@ _IDE_SELECTION_RE = re.compile(r"<ide_selection>(.*?)</ide_selection>", re.S)
 _COMMAND_NAME_RE = re.compile(r"<command-name>(.*?)</command-name>", re.S)
 _COMMAND_ARGS_RE = re.compile(r"<command-args>(.*?)</command-args>", re.S)
 _CLAUDE_META_TAG_RE = re.compile(
-    r"<(?:ide_opened_file|ide_selection|command-name|command-message|command-args|local-command-stdout)>.*?"
-    r"</(?:ide_opened_file|ide_selection|command-name|command-message|command-args|local-command-stdout)>",
-    re.S,
+    r"<(?:ide_opened_file|ide_selection|command-name|command-message|command-args|"
+    r"local-command-stdout|local-command-stderr|local-command-caveat|"
+    r"system-reminder|task-notification|bash-stdout|bash-stderr)(?:\s[^>]*)?>.*?"
+    r"</(?:ide_opened_file|ide_selection|command-name|command-message|command-args|"
+    r"local-command-stdout|local-command-stderr|local-command-caveat|"
+    r"system-reminder|task-notification|bash-stdout|bash-stderr)>"
+    r"|<artifact-content-authored-by-others\s*/?>",
+    re.S | re.I,
 )
+_CODEX_WRAPPER_TAG_RE = re.compile(
+    r"<(?:environment_context|permissions\s+instructions|INSTRUCTIONS|user_instructions|"
+    r"external_codex_apps_open_page|collaboration_mode|turn_aborted|"
+    r"system-reminder|task-notification|ide_opened_file|ide_selection)(?:\s[^>]*)?>.*?"
+    r"</(?:environment_context|permissions\s+instructions|INSTRUCTIONS|user_instructions|"
+    r"external_codex_apps_open_page|collaboration_mode|turn_aborted|"
+    r"system-reminder|task-notification|ide_opened_file|ide_selection)>",
+    re.S | re.I,
+)
+_CLAUDE_LOCAL_META_COMMANDS = frozenset({
+    "/model", "/clear", "/compact", "/exit", "/quit", "/help", "/status",
+    "/cost", "/context", "/config", "/doctor", "/login", "/logout", "/memory",
+    "/mcp", "/permissions", "/resume", "/vim", "/theme", "/terminal-setup",
+    "/add-dir", "/bug", "/export", "/init", "/release-notes", "/usage",
+})
+_SUBAGENT_EDIT_TOOLS = frozenset({
+    "edit", "write", "multiedit", "notebookedit", "edit_file", "write_file",
+    "apply_patch", "create_file", "replace", "str_replace_editor", "update_file",
+})
+_SUBAGENT_READ_TOOLS = frozenset({
+    "read", "read_file", "view_file", "grep", "glob", "list_dir", "find_by_name", "search",
+})
+
+
+def _strip_codex_wrapper_text(text: str) -> str:
+    """Remove Codex harness-injected wrapper blocks and AGENTS.md system preambles."""
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    if raw.startswith("# AGENTS.md instructions for "):
+        return ""
+    cleaned = _CODEX_WRAPPER_TAG_RE.sub("", raw).strip()
+    return cleaned
+
+
+_APPLY_PATCH_PATH_RE = re.compile(
+    r"^\*{3}\s+(?:Update|Add|Delete)\s+File:\s+(.+?)\s*$|^\*{3}\s+Move\s+to:\s+(.+?)\s*$|^\+\+\+\s+b/(.+?)\s*$",
+    re.M,
+)
+
+
+def _extract_tool_target_paths(tool_name: str, tool_input: Dict[str, Any], raw_input: Any = None) -> List[str]:
+    """Extract all target file paths from a tool invocation (JSON args OR raw apply_patch text)."""
+    found: List[str] = []
+    seen: set[str] = set()
+
+    def _add(val: Any) -> None:
+        if isinstance(val, str):
+            clean = val.strip().strip("\"'")
+            if clean and clean != "/dev/null" and clean not in seen:
+                seen.add(clean)
+                found.append(clean[:400])
+
+    if isinstance(tool_input, dict):
+        for key in ("file_path", "path", "target_file", "file", "notebook_path"):
+            _add(tool_input.get(key))
+
+    patch_candidates: List[str] = []
+    if isinstance(raw_input, str) and raw_input.strip():
+        patch_candidates.append(raw_input)
+    if isinstance(tool_input, dict):
+        for pkey in ("raw", "patch", "input", "diff"):
+            pval = tool_input.get(pkey)
+            if isinstance(pval, str) and pval.strip():
+                patch_candidates.append(pval)
+    if patch_candidates and (
+        tool_name.lower() in {"apply_patch", "patch", "custom_tool_call"}
+        or any("*** " in pc or "+++ b/" in pc for pc in patch_candidates)
+    ):
+        for pc in patch_candidates:
+            for m in _APPLY_PATCH_PATH_RE.finditer(pc):
+                _add(m.group(1) or m.group(2) or m.group(3))
+
+    return found
+
+
+def _extract_tool_target_path(tool_input: Dict[str, Any]) -> str:
+    paths = _extract_tool_target_paths("", tool_input)
+    return paths[0] if paths else ""
 _SELECTION_LINES_RE = re.compile(
     r"lines?\s+(\d+)\s*(?:to|-)\s*(\d+)\s+(?:from|in|of)\s+([^\n:]+)",
     re.I,
@@ -149,13 +233,13 @@ def _iso_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _normalize_timestamp(raw: Any) -> str:
+def _normalize_timestamp(raw: Any, fallback: Optional[str] = None) -> str:
     if isinstance(raw, (int, float)) and not isinstance(raw, bool):
         secs = float(raw) / 1000.0 if float(raw) > 1e12 else float(raw)
         try:
             return datetime.fromtimestamp(secs, tz=timezone.utc).isoformat()
         except (OSError, OverflowError, ValueError):
-            return _iso_now()
+            return fallback or _iso_now()
     if isinstance(raw, str) and raw.strip():
         candidate = raw.strip()
         try:
@@ -165,7 +249,7 @@ def _normalize_timestamp(raw: Any) -> str:
             return dt.isoformat()
         except ValueError:
             pass
-    return _iso_now()
+    return fallback or _iso_now()
 
 
 def _redact_enabled() -> bool:
@@ -555,6 +639,7 @@ class TailStats:
     events_emitted: int = 0
     events_deduped: int = 0
     events_flushed: int = 0
+    events_pending: int = 0
     usage_records_updated: int = 0
     errors: int = 0
     by_agent: Dict[str, Dict[str, int]] = field(
@@ -598,6 +683,7 @@ class TailStats:
             "events_emitted": self.events_emitted,
             "events_deduped": self.events_deduped,
             "events_flushed": self.events_flushed,
+            "events_pending": self.events_pending,
             "usage_records_updated": self.usage_records_updated,
             "errors": self.errors,
             "by_agent": self.by_agent,
@@ -981,9 +1067,18 @@ def _count_jsonl_user_turns(
                     continue
                 if agent == "claude":
                     rtype = str(rec.get("type") or "").lower()
+                    if rtype and rtype not in {"user", "assistant", "system", "summary"}:
+                        continue
                     msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
                     role = str(msg.get("role") or rtype).lower()
-                    if rtype != "user" and role != "user":
+                    if rtype != "user" and not (not rtype and role == "user"):
+                        continue
+                    if (
+                        bool(rec.get("isMeta"))
+                        or bool(rec.get("isSidechain"))
+                        or bool(rec.get("isCompactSummary"))
+                        or bool(rec.get("isVisibleInTranscriptOnly"))
+                    ):
                         continue
                     content = msg.get("content")
                     raw_texts: List[str] = []
@@ -1009,9 +1104,10 @@ def _count_jsonl_user_turns(
                     rtype = str(rec.get("type") or "").lower()
                     payload = rec.get("payload") if isinstance(rec.get("payload"), dict) else rec
                     if rtype == "event_msg" and str(payload.get("type") or "").lower() == "user_message":
-                        msg_text = str(payload.get("message") or payload.get("text") or "")
-                        turn_index += 1
-                        last_sha = hashlib.sha256(" ".join(msg_text.split()).encode("utf-8")).hexdigest()[:16]
+                        msg_text = _strip_codex_wrapper_text(str(payload.get("message") or payload.get("text") or ""))
+                        if msg_text:
+                            turn_index += 1
+                            last_sha = hashlib.sha256(" ".join(msg_text.split()).encode("utf-8")).hexdigest()[:16]
                     elif rtype == "response_item" and str(payload.get("type") or "").lower() == "message":
                         role = str(payload.get("role") or "").lower()
                         content = payload.get("content")
@@ -1023,8 +1119,8 @@ def _count_jsonl_user_turns(
                                 and str(b.get("type") or "").lower() in {"input_text", "text"}
                                 and b.get("text")
                             ]
-                            joined_txt = "\n".join(texts).strip()
-                            if joined_txt and not joined_txt.startswith("<environment_context>"):
+                            joined_txt = _strip_codex_wrapper_text("\n".join(texts))
+                            if joined_txt:
                                 txt_sha = hashlib.sha256(" ".join(joined_txt.split()).encode("utf-8")).hexdigest()[:16]
                                 if txt_sha != last_sha:
                                     turn_index += 1
@@ -1293,6 +1389,8 @@ def parse_claude_transcript(
     spool = batch  # type: ignore[assignment]
 
     # Pass 1: coalesce streaming assistant chunks sharing the same message.id within this batch.
+    file_mtime_ts = datetime.fromtimestamp(mtime_ns / 1e9, tz=timezone.utc).isoformat() if mtime_ns > 0 else _iso_now()
+    last_known_ts = str(state.get("last_ts") or file_mtime_ts)
     coalesced_assistant: Dict[str, Dict[str, Any]] = {}
     ordered_items: List[Tuple[str, Any]] = []
 
@@ -1301,19 +1399,26 @@ def parse_claude_transcript(
             session_id = str(rec["sessionId"])
         if rec.get("cwd"):
             cwd = str(rec["cwd"])
+        if rec.get("timestamp"):
+            last_known_ts = _normalize_timestamp(rec.get("timestamp"), fallback=last_known_ts)
 
         rtype = str(rec.get("type") or "").lower()
+        # Ignore internal Claude harness records (e.g. api-request-blob, last-prompt, queue-operation)
+        # that may carry a nested message.role without representing real conversation turns.
+        if rtype and rtype not in {"user", "assistant", "system", "summary"}:
+            continue
         msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
         role = str(msg.get("role") or rtype).lower()
+        rec_ts_norm = _normalize_timestamp(rec.get("timestamp"), fallback=last_known_ts)
 
-        if rtype == "assistant" or role == "assistant":
+        if rtype == "assistant" or (not rtype and role == "assistant"):
             mid = str(msg.get("id") or rec.get("requestId") or rec.get("uuid") or "")
             if not mid:
                 mid = hashlib.sha256(json.dumps(rec, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
             if mid not in coalesced_assistant:
                 coalesced_assistant[mid] = {
                     "message_id": mid,
-                    "timestamp": _normalize_timestamp(rec.get("timestamp")),
+                    "timestamp": rec_ts_norm,
                     "model": str(msg.get("model") or ""),
                     "stop_reason": msg.get("stop_reason"),
                     "cwd": str(rec.get("cwd") or cwd),
@@ -1336,7 +1441,7 @@ def parse_claude_transcript(
                 ordered_items.append(("assistant", mid))
 
             entry = coalesced_assistant[mid]
-            entry["timestamp"] = _normalize_timestamp(rec.get("timestamp"))
+            entry["timestamp"] = rec_ts_norm
             if msg.get("model"):
                 entry["model"] = str(msg["model"])
             if msg.get("stop_reason"):
@@ -1408,38 +1513,188 @@ def parse_claude_transcript(
                     "claude", session_id, mid_k, u_k, conn=oconn
                 )
 
-    if is_subagent and not subagent_announced and records:
-        sub_agent_id = str(records[0].get("agentId") or file_path.stem)
-        parent_sid = str(records[0].get("parentSessionId") or parent_dir_session or session_id)
-        ts0 = _normalize_timestamp(records[0].get("timestamp"))
-        _enqueue_event(
-            spool,
-            stats,
-            "claude",
-            {
-                "id": make_shared_event_id(
-                    "claude",
-                    session_id,
-                    "subagent_started",
-                    extra={"agent_id": sub_agent_id, "parent_session_id": parent_sid},
-                ),
-                "session_id": session_id,
-                "user_id": uid,
-                "turn_index": turn_index,
-                "event_type": "subagent_started",
-                "timestamp": ts0,
-                "payload": {
-                    "provider": _PROVIDER_BY_AGENT["claude"],
-                    "agent": "claude",
-                    "source": "tailer",
-                    "project": proj,
-                    "parent_session_id": parent_sid,
-                    "agent_id": sub_agent_id,
-                    "transcript_path": str(file_path),
+    if is_subagent:
+        # Strictly parse subagent transcripts as structured child-execution telemetry linked to
+        # the parent session — NEVER emit user `prompt_submitted` or pollute parent turns.
+        sub_agent_id = str(state.get("sub_agent_id") or "")
+        parent_sid = str(state.get("sub_parent_session_id") or parent_dir_session or "")
+        sub_started_at = str(state.get("sub_started_at") or "")
+        sub_last_at = str(state.get("sub_last_at") or "")
+        sub_tool_calls = int(state.get("sub_tool_calls") or 0)
+        sub_tool_errors = int(state.get("sub_tool_errors") or 0)
+        sub_edited_files: set[str] = set(state.get("sub_edited_files") or [])
+        sub_read_files: set[str] = set(state.get("sub_read_files") or [])
+        sub_usage: Dict[str, int] = {
+            "input_tokens": int((state.get("sub_usage") or {}).get("input_tokens") or 0),
+            "cache_read_tokens": int((state.get("sub_usage") or {}).get("cache_read_tokens") or 0),
+            "cache_creation_tokens": int((state.get("sub_usage") or {}).get("cache_creation_tokens") or 0),
+            "output_tokens": int((state.get("sub_usage") or {}).get("output_tokens") or 0),
+            "thinking_tokens": int((state.get("sub_usage") or {}).get("thinking_tokens") or 0),
+        }
+        for rec in records:
+            if not sub_agent_id and rec.get("agentId"):
+                sub_agent_id = str(rec["agentId"])
+            if not parent_sid:
+                parent_sid = str(rec.get("parentSessionId") or rec.get("sessionId") or parent_dir_session or "")
+            rec_ts = _normalize_timestamp(rec.get("timestamp"), fallback=last_known_ts)
+            if rec.get("timestamp"):
+                if not sub_started_at or rec_ts < sub_started_at:
+                    sub_started_at = rec_ts
+                if not sub_last_at or rec_ts > sub_last_at:
+                    sub_last_at = rec_ts
+        if not sub_agent_id:
+            sub_agent_id = file_path.stem
+        if not parent_sid:
+            parent_sid = session_id or file_path.stem
+        if not sub_started_at and records:
+            sub_started_at = _normalize_timestamp(records[0].get("timestamp"), fallback=last_known_ts)
+        if not sub_last_at:
+            sub_last_at = sub_started_at or last_known_ts
+
+        # Accumulate child tool calls, file scopes, errors, and deduplicated usage.
+        for kind, item in ordered_items:
+            if kind == "record":
+                rec = item
+                if rec.get("cwd"):
+                    cwd = str(rec["cwd"])
+                    proj = _project_for_cwd(cwd, fallback_proj_name, cache=local_cwd_cache)
+                    batch.current_cwd = cwd
+                msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
+                content = msg.get("content")
+                if isinstance(content, list):
+                    for block in content:
+                        if isinstance(block, dict) and str(block.get("type") or "").lower() == "tool_result":
+                            if bool(block.get("is_error", False)):
+                                sub_tool_errors += 1
+            else:
+                entry = coalesced_assistant[item]
+                mid = entry["message_id"]
+                ts = entry["timestamp"]
+                if entry["cwd"]:
+                    cwd = entry["cwd"]
+                    proj = _project_for_cwd(cwd, fallback_proj_name, cache=local_cwd_cache)
+                    batch.current_cwd = cwd
+                delta, merged, usage_changed = usage_results.get(mid, ({}, {}, False))
+                if usage_changed:
+                    spool.record_usage(
+                        record_id=f"claude:{session_id}:{mid}",
+                        created_at=ts,
+                        agent="claude",
+                        session_id=session_id,
+                        project_id=proj["id"],
+                        model=entry["model"],
+                        input_tokens=merged["input_tokens"],
+                        cache_read_tokens=merged["cache_read_tokens"],
+                        cache_creation_tokens=merged["cache_creation_tokens"],
+                        output_tokens=merged["output_tokens"],
+                        reasoning_tokens=merged["thinking_tokens"],
+                        tool_tokens=merged["tool_tokens"],
+                    )
+                    stats.usage_records_updated += 1
+                    for uk in sub_usage:
+                        sub_usage[uk] += int(delta.get(uk) or 0)
+                for _, block in entry["tool_uses"].items():
+                    tname = str(block.get("name") or "")
+                    tinput = block.get("input") if isinstance(block.get("input"), dict) else {}
+                    if not tname:
+                        continue
+                    sub_tool_calls += 1
+                    tlow = tname.lower()
+                    for tpath in _extract_tool_target_paths(tname, tinput):
+                        if tlow in _SUBAGENT_EDIT_TOOLS:
+                            sub_edited_files.add(tpath)
+                        elif tlow in _SUBAGENT_READ_TOOLS:
+                            sub_read_files.add(tpath)
+
+        if not subagent_announced and records:
+            _enqueue_event(
+                spool,
+                stats,
+                "claude",
+                {
+                    "id": make_shared_event_id(
+                        "claude",
+                        parent_sid,
+                        "subagent_started",
+                        extra={"agent_id": sub_agent_id, "parent_session_id": parent_sid},
+                    ),
+                    "session_id": parent_sid,
+                    "user_id": uid,
+                    "turn_index": 0,
+                    "event_type": "subagent_started",
+                    "timestamp": sub_started_at,
+                    "payload": {
+                        "provider": _PROVIDER_BY_AGENT["claude"],
+                        "agent": "claude",
+                        "source": "tailer",
+                        "project": proj,
+                        "parent_session_id": parent_sid,
+                        "agent_id": sub_agent_id,
+                        "is_sidechain": True,
+                        "started_at": sub_started_at,
+                        "transcript_path": str(file_path),
+                    },
                 },
-            },
-        )
-        subagent_announced = True
+            )
+            subagent_announced = True
+
+        if records:
+            sub_status = (
+                "error"
+                if (sub_tool_calls > 0 and sub_tool_errors >= sub_tool_calls)
+                else "completed"
+            )
+            _enqueue_event(
+                spool,
+                stats,
+                "claude",
+                {
+                    "id": make_shared_event_id(
+                        "claude",
+                        parent_sid,
+                        "subagent_stopped",
+                        extra={
+                            "agent_id": sub_agent_id,
+                            "parent_session_id": parent_sid,
+                            "stopped_at": sub_last_at,
+                            "tool_calls": sub_tool_calls,
+                        },
+                    ),
+                    "session_id": parent_sid,
+                    "user_id": uid,
+                    "turn_index": 0,
+                    "event_type": "subagent_stopped",
+                    "timestamp": sub_last_at,
+                    "payload": {
+                        "provider": _PROVIDER_BY_AGENT["claude"],
+                        "agent": "claude",
+                        "source": "tailer",
+                        "project": proj,
+                        "parent_session_id": parent_sid,
+                        "agent_id": sub_agent_id,
+                        "is_sidechain": True,
+                        "started_at": sub_started_at,
+                        "stopped_at": sub_last_at,
+                        "tool_calls": sub_tool_calls,
+                        "tool_errors": sub_tool_errors,
+                        "edited_files": sorted(sub_edited_files)[:100],
+                        "read_files": sorted(sub_read_files)[:100],
+                        "usage": dict(sub_usage),
+                        "status": sub_status,
+                    },
+                },
+            )
+
+        state["sub_agent_id"] = sub_agent_id
+        state["sub_parent_session_id"] = parent_sid
+        state["sub_started_at"] = sub_started_at
+        state["sub_last_at"] = sub_last_at
+        state["sub_tool_calls"] = sub_tool_calls
+        state["sub_tool_errors"] = sub_tool_errors
+        state["sub_edited_files"] = sorted(sub_edited_files)[:100]
+        state["sub_read_files"] = sorted(sub_read_files)[:100]
+        state["sub_usage"] = sub_usage
+        ordered_items = []
 
     # Pass 2: emit canonical deduplicated events in order.
     for kind, item in ordered_items:
@@ -1449,7 +1704,9 @@ def parse_claude_transcript(
                 cwd = str(rec["cwd"])
                 proj = _project_for_cwd(cwd, fallback_proj_name, cache=local_cwd_cache)
                 batch.current_cwd = cwd
-            ts = _normalize_timestamp(rec.get("timestamp"))
+            ts = _normalize_timestamp(rec.get("timestamp"), fallback=last_known_ts)
+            if rec.get("timestamp"):
+                last_known_ts = ts
             rtype = str(rec.get("type") or "").lower()
             subtype = str(rec.get("subtype") or "").lower()
             msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
@@ -1498,7 +1755,7 @@ def parse_claude_transcript(
                 )
                 continue
 
-            if rtype != "user" and role != "user":
+            if rtype != "user" and not (not rtype and role == "user"):
                 continue
 
             content = msg.get("content")
@@ -1566,6 +1823,15 @@ def parse_claude_transcript(
                         "payload": tr_payload,
                     },
                 )
+
+            # Skip internal/non-human wrapper records (`isMeta`, `isSidechain`, compaction summaries)
+            if (
+                bool(rec.get("isMeta"))
+                or bool(rec.get("isSidechain"))
+                or bool(rec.get("isCompactSummary"))
+                or bool(rec.get("isVisibleInTranscriptOnly"))
+            ):
+                continue
 
             combined_raw = "\n".join(t for t in raw_texts if t)
             opened_files: List[str] = []
@@ -1660,7 +1926,39 @@ def parse_claude_transcript(
                         },
                     )
 
-            if not clean_prompt and not images and not xml_slash_cmd:
+            # Local harness meta commands (/model, /clear, /compact, etc.) emit slash_command_invoked
+            # without creating a synthetic human prompt_submitted turn.
+            is_local_meta_cmd = bool(xml_slash_cmd and xml_slash_cmd.lower() in _CLAUDE_LOCAL_META_COMMANDS)
+            if not clean_prompt and not images and (not xml_slash_cmd or is_local_meta_cmd):
+                if is_local_meta_cmd and xml_slash_cmd:
+                    _enqueue_event(
+                        spool,
+                        stats,
+                        "claude",
+                        {
+                            "id": make_shared_event_id(
+                                "claude",
+                                session_id,
+                                "slash_command_invoked",
+                                turn_index=turn_index,
+                                extra={"command": xml_slash_cmd, "timestamp": ts},
+                            ),
+                            "session_id": session_id,
+                            "user_id": uid,
+                            "turn_index": turn_index,
+                            "event_type": "slash_command_invoked",
+                            "timestamp": ts,
+                            "payload": {
+                                "provider": _PROVIDER_BY_AGENT["claude"],
+                                "agent": "claude",
+                                "source": "tailer",
+                                "project": proj,
+                                "command": xml_slash_cmd,
+                                "slash_command": xml_slash_cmd,
+                                "args": xml_slash_args,
+                            },
+                        },
+                    )
                 continue
 
             turn_index += 1
@@ -2047,6 +2345,7 @@ def parse_claude_transcript(
         state["project_id"] = proj["id"]
         state["turn_index"] = turn_index
         state["subagent_announced"] = subagent_announced
+        state["last_ts"] = last_known_ts
         offset_db.save_checkpoint(
             file_path,
             agent="claude",
@@ -2139,6 +2438,22 @@ def parse_codex_transcript(
     last_user_prompt_sha = str(state.get("last_user_prompt_sha") or "")
     token_seq = int(state.get("token_seq") or 0)
     seen_turn_images: set[str] = set(state.get("seen_turn_images") or [])
+    is_codex_subagent = bool(state.get("is_subagent", False))
+    codex_subagent_kind = str(state.get("subagent_kind") or "")
+    codex_parent_session_id = str(state.get("parent_session_id") or "")
+    codex_sub_started_at = str(state.get("sub_started_at") or "")
+    codex_sub_last_at = str(state.get("sub_last_at") or "")
+    codex_sub_tool_calls = int(state.get("sub_tool_calls") or 0)
+    codex_sub_tool_errors = int(state.get("sub_tool_errors") or 0)
+    codex_sub_edited_files: set[str] = set(state.get("sub_edited_files") or [])
+    codex_sub_read_files: set[str] = set(state.get("sub_read_files") or [])
+    codex_sub_usage: Dict[str, int] = {
+        "input_tokens": int((state.get("sub_usage") or {}).get("input_tokens") or 0),
+        "cache_read_tokens": int((state.get("sub_usage") or {}).get("cache_read_tokens") or 0),
+        "output_tokens": int((state.get("sub_usage") or {}).get("output_tokens") or 0),
+        "reasoning_tokens": int((state.get("sub_usage") or {}).get("reasoning_tokens") or 0),
+    }
+    codex_sub_announced = bool(state.get("sub_announced", False))
 
     local_cwd_cache: Dict[Tuple[str, str], Dict[str, Any]] = cwd_cache if cwd_cache is not None else {}
     batch = _BatchedSpool(
@@ -2153,11 +2468,16 @@ def parse_codex_transcript(
 
     proj = _project_for_cwd(cwd, file_path.stem, cache=local_cwd_cache)
     batch.current_cwd = cwd
+    file_mtime_ts = datetime.fromtimestamp(mtime_ns / 1e9, tz=timezone.utc).isoformat() if mtime_ns > 0 else _iso_now()
+    last_known_ts = str(state.get("last_ts") or file_mtime_ts)
 
     for rec in records:
         rtype = str(rec.get("type") or "").lower()
         payload = rec.get("payload") if isinstance(rec.get("payload"), dict) else rec
-        ts = _normalize_timestamp(rec.get("timestamp") or payload.get("timestamp"))
+        raw_ts = rec.get("timestamp") or payload.get("timestamp")
+        ts = _normalize_timestamp(raw_ts, fallback=last_known_ts)
+        if raw_ts:
+            last_known_ts = ts
 
         if rtype == "session_meta":
             if payload.get("id"):
@@ -2166,6 +2486,35 @@ def parse_codex_transcript(
                 cwd = str(payload["cwd"])
                 proj = _project_for_cwd(cwd, session_id, cache=local_cwd_cache)
                 batch.current_cwd = cwd
+            raw_source = payload.get("source")
+            if isinstance(raw_source, dict) and "subagent" in raw_source:
+                is_codex_subagent = True
+                sub_val = raw_source.get("subagent")
+                if isinstance(sub_val, dict):
+                    if isinstance(sub_val.get("thread_spawn"), dict):
+                        codex_subagent_kind = "thread_spawn"
+                        ts_meta = sub_val["thread_spawn"]
+                        codex_parent_session_id = str(
+                            ts_meta.get("parent_thread_id")
+                            or ts_meta.get("parent_session_id")
+                            or codex_parent_session_id
+                        )
+                    elif "other" in sub_val:
+                        codex_subagent_kind = str(sub_val.get("other") or "other")
+                    else:
+                        codex_subagent_kind = next(iter(sub_val.keys()), "subagent")
+                else:
+                    codex_subagent_kind = str(sub_val or "subagent")
+            elif isinstance(raw_source, str) and "subagent" in raw_source.lower():
+                is_codex_subagent = True
+                codex_subagent_kind = raw_source.lower()
+
+            if is_codex_subagent:
+                if not codex_sub_started_at:
+                    codex_sub_started_at = ts
+                codex_sub_last_at = max(codex_sub_last_at, ts) if codex_sub_last_at else ts
+                continue
+
             _enqueue_event(
                 spool,
                 stats,
@@ -2188,6 +2537,47 @@ def parse_codex_transcript(
                     },
                 },
             )
+            continue
+
+        if is_codex_subagent:
+            # Never emit user prompts for Codex subagent rollouts (e.g. guardian or thread_spawn).
+            if not codex_sub_started_at:
+                codex_sub_started_at = ts
+            codex_sub_last_at = max(codex_sub_last_at, ts) if codex_sub_last_at else ts
+            if rtype == "event_msg" and str(payload.get("type") or "").lower() == "token_count":
+                info = payload.get("info") if isinstance(payload.get("info"), dict) else {}
+                last_u = info.get("last_token_usage") or payload.get("last_token_usage")
+                if isinstance(last_u, dict):
+                    total_u = info.get("total_token_usage") if isinstance(info.get("total_token_usage"), dict) else None
+                    total_sig = json.dumps(total_u or last_u, sort_keys=True)
+                    if total_sig != last_total_token_sig:
+                        last_total_token_sig = total_sig
+                        codex_sub_usage["input_tokens"] += _nonneg_int(last_u.get("input_tokens") if "input_tokens" in last_u else last_u.get("input"))
+                        codex_sub_usage["cache_read_tokens"] += _nonneg_int(last_u.get("cached_input_tokens") if "cached_input_tokens" in last_u else last_u.get("cached"))
+                        codex_sub_usage["output_tokens"] += _nonneg_int(last_u.get("output_tokens") if "output_tokens" in last_u else last_u.get("output"))
+                        codex_sub_usage["reasoning_tokens"] += _nonneg_int(last_u.get("reasoning_output_tokens") if "reasoning_output_tokens" in last_u else last_u.get("reasoning"))
+            elif rtype == "response_item":
+                itype_sub = str(payload.get("type") or "").lower()
+                if itype_sub in {"function_call", "custom_tool_call", "local_shell_call", "web_search_call", "mcp_tool_call"}:
+                    codex_sub_tool_calls += 1
+                    sub_tname = str(payload.get("name") or itype_sub).lower()
+                    raw_sub_args = payload.get("arguments") if "arguments" in payload else payload.get("input")
+                    sub_tinput = _parse_json_args(raw_sub_args)
+                    for sub_tpath in _extract_tool_target_paths(sub_tname, sub_tinput, raw_input=raw_sub_args):
+                        if sub_tname in _SUBAGENT_EDIT_TOOLS:
+                            codex_sub_edited_files.add(sub_tpath)
+                        elif sub_tname in _SUBAGENT_READ_TOOLS:
+                            codex_sub_read_files.add(sub_tpath)
+                elif itype_sub in {"function_call_output", "custom_tool_call_output"}:
+                    out_raw = payload.get("output")
+                    out_str = out_raw if isinstance(out_raw, str) else json.dumps(out_raw or "", default=str)
+                    m_ec = _EXIT_CODE_RE.search(out_str)
+                    if m_ec:
+                        try:
+                            if int(m_ec.group(1)) != 0:
+                                codex_sub_tool_errors += 1
+                        except ValueError:
+                            pass
             continue
 
         if rtype == "turn_context":
@@ -2367,7 +2757,10 @@ def parse_codex_transcript(
                 continue
 
             if etype == "user_message":
-                msg_text = str(payload.get("message") or payload.get("text") or "")
+                raw_msg_text = str(payload.get("message") or payload.get("text") or "")
+                msg_text = _strip_codex_wrapper_text(raw_msg_text)
+                if not msg_text and not payload.get("local_images") and not payload.get("images"):
+                    continue
                 turn_index += 1
                 seen_turn_images = set()
                 last_user_prompt_sha = hashlib.sha256(" ".join(msg_text.split()).encode("utf-8")).hexdigest()[:16]
@@ -2651,9 +3044,9 @@ def parse_codex_transcript(
                                     seen_turn_images.add(fp_key)
                                     new_images.append(meta)
 
-                    joined_txt = "\n".join(texts).strip()
+                    joined_txt = _strip_codex_wrapper_text("\n".join(texts))
                     txt_sha = hashlib.sha256(" ".join(joined_txt.split()).encode("utf-8")).hexdigest()[:16] if joined_txt else ""
-                    if joined_txt and txt_sha != last_user_prompt_sha and not joined_txt.startswith("<environment_context>"):
+                    if joined_txt and txt_sha != last_user_prompt_sha:
                         turn_index += 1
                         last_user_prompt_sha = txt_sha
                         _enqueue_event(
@@ -2900,6 +3293,78 @@ def parse_codex_transcript(
                     },
                 )
 
+    if is_codex_subagent and codex_subagent_kind == "thread_spawn" and codex_parent_session_id and records:
+        if not codex_sub_announced:
+            _enqueue_event(
+                spool,
+                stats,
+                "codex",
+                {
+                    "id": make_shared_event_id(
+                        "codex",
+                        codex_parent_session_id,
+                        "subagent_started",
+                        extra={"agent_id": session_id, "parent_session_id": codex_parent_session_id},
+                    ),
+                    "session_id": codex_parent_session_id,
+                    "user_id": uid,
+                    "turn_index": 0,
+                    "event_type": "subagent_started",
+                    "timestamp": codex_sub_started_at or last_known_ts,
+                    "payload": {
+                        "provider": _PROVIDER_BY_AGENT["codex"],
+                        "agent": "codex",
+                        "source": "tailer",
+                        "project": proj,
+                        "parent_session_id": codex_parent_session_id,
+                        "agent_id": session_id,
+                        "is_sidechain": True,
+                        "started_at": codex_sub_started_at or last_known_ts,
+                    },
+                },
+            )
+            codex_sub_announced = True
+        _enqueue_event(
+            spool,
+            stats,
+            "codex",
+            {
+                "id": make_shared_event_id(
+                    "codex",
+                    codex_parent_session_id,
+                    "subagent_stopped",
+                    extra={
+                        "agent_id": session_id,
+                        "parent_session_id": codex_parent_session_id,
+                        "stopped_at": codex_sub_last_at or codex_sub_started_at or last_known_ts,
+                        "tool_calls": codex_sub_tool_calls,
+                    },
+                ),
+                "session_id": codex_parent_session_id,
+                "user_id": uid,
+                "turn_index": 0,
+                "event_type": "subagent_stopped",
+                "timestamp": codex_sub_last_at or codex_sub_started_at or last_known_ts,
+                "payload": {
+                    "provider": _PROVIDER_BY_AGENT["codex"],
+                    "agent": "codex",
+                    "source": "tailer",
+                    "project": proj,
+                    "parent_session_id": codex_parent_session_id,
+                    "agent_id": session_id,
+                    "is_sidechain": True,
+                    "started_at": codex_sub_started_at or last_known_ts,
+                    "stopped_at": codex_sub_last_at or codex_sub_started_at or last_known_ts,
+                    "tool_calls": codex_sub_tool_calls,
+                    "tool_errors": codex_sub_tool_errors,
+                    "edited_files": sorted(codex_sub_edited_files)[:100],
+                    "read_files": sorted(codex_sub_read_files)[:100],
+                    "usage": dict(codex_sub_usage),
+                    "status": "error" if (codex_sub_tool_calls > 0 and codex_sub_tool_errors >= codex_sub_tool_calls) else "completed",
+                },
+            },
+        )
+
     batch.flush(stats, "codex")
 
     all_skipped = bool(
@@ -2942,6 +3407,18 @@ def parse_codex_transcript(
         state["last_user_prompt_sha"] = last_user_prompt_sha
         state["token_seq"] = token_seq
         state["seen_turn_images"] = sorted(seen_turn_images)[-20:]
+        state["is_subagent"] = is_codex_subagent
+        state["subagent_kind"] = codex_subagent_kind
+        state["parent_session_id"] = codex_parent_session_id
+        state["sub_started_at"] = codex_sub_started_at
+        state["sub_last_at"] = codex_sub_last_at
+        state["sub_tool_calls"] = codex_sub_tool_calls
+        state["sub_tool_errors"] = codex_sub_tool_errors
+        state["sub_edited_files"] = sorted(codex_sub_edited_files)[:100]
+        state["sub_read_files"] = sorted(codex_sub_read_files)[:100]
+        state["sub_usage"] = codex_sub_usage
+        state["sub_announced"] = codex_sub_announced
+        state["last_ts"] = last_known_ts
         offset_db.save_checkpoint(
             file_path,
             agent="codex",
@@ -3047,8 +3524,9 @@ def _process_gemini_record(
     stats: TailStats,
     rec_idx: int,
     offset_conn: Optional[sqlite3.Connection] = None,
+    fallback_ts: Optional[str] = None,
 ) -> int:
-    ts = _normalize_timestamp(rec.get("timestamp") or rec.get("createdAt") or rec.get("time"))
+    ts = _normalize_timestamp(rec.get("timestamp") or rec.get("createdAt") or rec.get("time"), fallback=fallback_ts)
     rtype = str(rec.get("type") or rec.get("event") or rec.get("role") or "").strip()
     rtype_low = rtype.lower()
     rkind = str(rec.get("kind") or "").lower()
@@ -3182,11 +3660,20 @@ def _process_gemini_record(
                     },
                 },
             )
+        return turn_index
 
-    # User prompt message
+    # User prompt message (skip meta/sidechain/subagent records and empty IDE/system wrappers)
     if rtype_low == "user":
+        if (
+            bool(rec.get("isMeta"))
+            or bool(rec.get("isSidechain"))
+            or bool(rec.get("isSubagent"))
+            or bool(rec.get("is_subagent"))
+        ):
+            return turn_index
         raw_content = rec.get("content") if "content" in rec else rec.get("parts")
-        prompt_text, images = _extract_gemini_content_and_images(raw_content)
+        raw_prompt_text, images = _extract_gemini_content_and_images(raw_content)
+        prompt_text = _CLAUDE_META_TAG_RE.sub("", raw_prompt_text).strip()
         if isinstance(rec.get("attachments"), list):
             _, att_imgs = _extract_gemini_content_and_images(rec["attachments"])
             images.extend(att_imgs)
@@ -3641,6 +4128,8 @@ def parse_gemini_transcript(
         cwd = str(raw_data.get("cwd") or raw_data.get("workspace") or "")
         proj = _project_for_cwd(cwd, str(raw_data.get("projectHash") or fallback_proj), cache=local_cwd_cache)
         batch.current_cwd = cwd
+        gem_mtime_ts = datetime.fromtimestamp(st.st_mtime_ns / 1e9, tz=timezone.utc).isoformat() if st.st_mtime_ns > 0 else _iso_now()
+        gem_last_ts = _normalize_timestamp(raw_data.get("startTime") or raw_data.get("lastUpdated"), fallback=gem_mtime_ts)
 
         if raw_data.get("mcp_context") or raw_data.get("mcpContext"):
             mcp_ctx = raw_data.get("mcp_context") or raw_data.get("mcpContext")
@@ -3661,7 +4150,7 @@ def parse_gemini_transcript(
                         "user_id": uid,
                         "turn_index": 0,
                         "event_type": "instructions_loaded",
-                        "timestamp": _normalize_timestamp(raw_data.get("startTime") or raw_data.get("lastUpdated")),
+                        "timestamp": gem_last_ts,
                         "payload": {
                             "provider": _PROVIDER_BY_AGENT["gemini"],
                             "agent": "gemini",
@@ -3696,6 +4185,9 @@ def parse_gemini_transcript(
                             if ptxt.strip() or pimgs:
                                 turn_index += 1
                         continue
+                    raw_msg_ts = msg.get("timestamp") or msg.get("createdAt") or msg.get("time")
+                    if raw_msg_ts:
+                        gem_last_ts = _normalize_timestamp(raw_msg_ts, fallback=gem_last_ts)
                     turn_index = _process_gemini_record(
                         msg,
                         session_id=session_id,
@@ -3708,6 +4200,7 @@ def parse_gemini_transcript(
                         stats=stats,
                         rec_idx=idx,
                         offset_conn=oconn,
+                        fallback_ts=gem_last_ts,
                     )
 
             batch.flush(stats, "gemini")
@@ -3776,6 +4269,8 @@ def parse_gemini_transcript(
     rec_seq = int(state.get("rec_seq") or 0)
     proj = _project_for_cwd(cwd, fallback_proj, cache=local_cwd_cache)
     batch.current_cwd = cwd
+    gem_jsonl_mtime_ts = datetime.fromtimestamp(mtime_ns / 1e9, tz=timezone.utc).isoformat() if mtime_ns > 0 else _iso_now()
+    gem_jsonl_last_ts = str(state.get("last_ts") or gem_jsonl_mtime_ts)
 
     with offset_db.batch_connection() as oconn:
         for rec in records:
@@ -3786,6 +4281,9 @@ def parse_gemini_transcript(
                 cwd = str(rec.get("cwd") or rec.get("workspace"))
                 proj = _project_for_cwd(cwd, str(rec.get("projectHash") or fallback_proj), cache=local_cwd_cache)
                 batch.current_cwd = cwd
+            raw_rec_ts = rec.get("timestamp") or rec.get("createdAt") or rec.get("time")
+            if raw_rec_ts:
+                gem_jsonl_last_ts = _normalize_timestamp(raw_rec_ts, fallback=gem_jsonl_last_ts)
             turn_index = _process_gemini_record(
                 rec,
                 session_id=session_id,
@@ -3798,6 +4296,7 @@ def parse_gemini_transcript(
                 stats=stats,
                 rec_idx=rec_seq,
                 offset_conn=oconn,
+                fallback_ts=gem_jsonl_last_ts,
             )
 
         batch.flush(stats, "gemini")
@@ -3834,6 +4333,7 @@ def parse_gemini_transcript(
             state["project_id"] = proj["id"]
             state["turn_index"] = turn_index
             state["rec_seq"] = rec_seq
+            state["last_ts"] = gem_jsonl_last_ts
             offset_db.save_checkpoint(
                 file_path,
                 agent="gemini",
@@ -4155,7 +4655,9 @@ def tail_once(
     endpoint: Optional[str] = None,
     token: Optional[str] = None,
     timeout: float = 8.0,
-    max_flush_batches: int = 25,
+    max_flush_batches: Optional[int] = None,
+    flush_batch_size: int = 200,
+    max_flush_seconds: float = 45.0,
     sender: Optional[Callable[[str, bytes, float], None]] = None,
     user_id: Optional[str] = None,
     since_days: Optional[float] = None,
@@ -4294,13 +4796,20 @@ def tail_once(
                 endpoint=endpoint,
                 token=token,
                 timeout=timeout,
+                batch_size=max(1, int(flush_batch_size)),
                 max_batches=max_flush_batches,
+                max_seconds=max_flush_seconds if (max_flush_batches is None or int(max_flush_batches) <= 0) else None,
                 sender=sender,
             )
             total.events_flushed += flushed
         except Exception as exc:
             _logger().warning("tail flush deferred: %s", exc)
             total.errors += 1
+
+    try:
+        total.events_pending = int(store.pending_event_count())
+    except Exception:
+        total.events_pending = 0
 
     return total
 

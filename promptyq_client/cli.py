@@ -1691,10 +1691,11 @@ def _cmd_tail(args: argparse.Namespace, st: _Style) -> int:
         print(json.dumps(payload, indent=2, sort_keys=True))
         return 0
 
+    pending_note = f", {stats.events_pending} remaining" if getattr(stats, "events_pending", 0) > 0 else ""
     print(
         f"{st.green('✓')} Tailed {stats.files_scanned} file(s) "
         f"({stats.files_updated} updated, {stats.events_emitted} new events, "
-        f"{stats.events_deduped} deduped, {stats.events_flushed} flushed)"
+        f"{stats.events_deduped} deduped, {stats.events_flushed} flushed{pending_note})"
     )
     return 0
 
@@ -1722,12 +1723,14 @@ def _cmd_flush(args: argparse.Namespace, st: _Style) -> int:
     flushed = 0
     error: Optional[str] = None
     try:
+        req_max_batches = int(args.max_batches)
         flushed = flush_spool(
             spool,
             endpoint=server_url,
             timeout=float(args.timeout),
             batch_size=int(args.batch_size),
-            max_batches=int(args.max_batches),
+            max_batches=req_max_batches if req_max_batches > 0 else None,
+            max_seconds=60.0 if req_max_batches <= 0 else None,
         )
     except Exception as exc:
         error = str(exc)
@@ -3388,8 +3391,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_fl = sub.add_parser("flush", help="Flush spooled redacted events to the configured server.")
     p_fl.add_argument("--clear", action="store_true", help="Discard all pending local spool events.")
     p_fl.add_argument("--server", default=None, help="Override server URL.")
-    p_fl.add_argument("--batch-size", type=int, default=100, help="Events per HTTP batch.")
-    p_fl.add_argument("--max-batches", type=int, default=20, help="Maximum batches per flush.")
+    p_fl.add_argument("--batch-size", type=int, default=200, help="Events per HTTP batch.")
+    p_fl.add_argument(
+        "--max-batches",
+        type=int,
+        default=0,
+        help="Maximum batches per flush (0 = drain until spool is empty).",
+    )
     p_fl.add_argument("--timeout", type=float, default=5.0, help="HTTP timeout in seconds.")
     p_fl.add_argument("--json", action="store_true", help="Emit JSON output.")
     p_fl.set_defaults(handler=_cmd_flush)
