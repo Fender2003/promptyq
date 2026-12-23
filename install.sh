@@ -397,6 +397,11 @@ except Exception:
   fi
   log_ok "Configured hooks with strict per-project opt-in"
 
+  if [[ -f "${PROMPTYQ_HOME}/projects.json" ]]; then
+    log_info "Syncing enabled repositories..."
+    "${PROMPTYQ_HOME}/bin/pq" tail --once --flush >/dev/null 2>&1 || true
+  fi
+
   local os_name
   os_name="$(uname -s)"
   local mac_app_installed=0

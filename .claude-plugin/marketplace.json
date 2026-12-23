@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "Official PromptyQ open-source thin-client plugin marketplace for Claude Code.",
-    "version": "3.3.3",
+    "version": "3.3.4",
     "homepage": "https://v3.92-5-14-65.sslip.io/docs"
   },
   "plugins": [
@@ -14,7 +14,7 @@
       "name": "promptyq",
       "source": "./",
       "description": "Live Craft Score, Efficiency, 5 Core Habits, Project Mastery, and Context Polluted alerts inside Claude Code.",
-      "version": "3.3.3",
+      "version": "3.3.4",
       "author": {
         "name": "Dhruv Thakkar",
         "email": "thakkardhruv033@gmail.com"
