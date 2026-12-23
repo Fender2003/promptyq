@@ -828,6 +828,13 @@ def test_bootstrap_app_online_idempotent_and_offline_fallback(
         return 200, {"token": "pq_boot_anon_token_112233", "user_id": "anon_boot_1"}, None
 
     monkeypatch.setattr(cli, "_http_post_json", _mock_post_ok)
+    monkeypatch.setattr(
+        cli,
+        "_http_get_json",
+        lambda url, *, timeout=5.0, token=None, extra_headers=None: (
+            (200, {"id": "anon_boot_1"}, None) if url.endswith("/me") else (404, None, "HTTP 404")
+        ),
+    )
     monkeypatch.delenv("PROMPTYQ_TELEMETRY", raising=False)
 
     # 1) Online bootstrap via main CLI entry point provisions config, device_id, api_token, shims, and hooks
@@ -2296,14 +2303,14 @@ def test_macos_mini_auto_remote_tail_sync_and_install_sh_flush(tmp_path: Path) -
     calls_with_projects = _run_install_case("with_projects_nonfatal", with_projects_json=True, fail_tail=True)
     assert len(calls_with_projects) == 2, calls_with_projects
     assert calls_with_projects[0].startswith("init "), calls_with_projects
-    assert calls_with_projects[1] == "tail --once --flush", calls_with_projects
+    assert calls_with_projects[1] == "tail --once --flush --max-age-days 7", calls_with_projects
 
     calls_without_projects = _run_install_case("without_projects", with_projects_json=False, fail_tail=False)
     assert len(calls_without_projects) == 1, calls_without_projects
     assert calls_without_projects[0].startswith("init "), calls_without_projects
 
-    # 3) Version 3.3.4 matches __version__ across all client manifests & macOS sources
-    assert __version__ == "3.3.4"
+    # 3) Version 3.3.5 matches __version__ across all client manifests & macOS sources
+    assert __version__ == "3.3.5"
 
     plist_data = plistlib.loads((repo_root / "macos-mini" / "Info.plist").read_bytes())
     assert plist_data["CFBundleShortVersionString"] == __version__
@@ -2320,6 +2327,381 @@ def test_macos_mini_auto_remote_tail_sync_and_install_sh_flush(tmp_path: Path) -
     marketplace_json = json.loads((repo_root / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
     assert marketplace_json["metadata"]["version"] == __version__
     assert marketplace_json["plugins"][0]["version"] == __version__
+
+
+# --------------------------------------------------------------------------------------
+# Stale-Token 401 Auto-Recovery Regression Tests (v3.3.5)
+# --------------------------------------------------------------------------------------
+
+
+def test_ensure_anonymous_auth_verifies_existing_recovers_401_and_preserves_offline(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from promptyq_client.pq_hooks import config_path, load_config, save_config
+
+    server = "https://v3.92-5-14-65.sslip.io"
+    monkeypatch.delenv("PROMPTYQ_TELEMETRY", raising=False)
+
+    # 1) Existing valid token (GET /me -> 200): returns status="existing", 0 POST calls, preserves token
+    post_calls: List[Dict[str, Any]] = []
+    get_calls: List[Dict[str, Any]] = []
+
+    def _mock_post(url: str, payload: Dict[str, Any], *, timeout: float = 5.0, token: str | None = None, extra_headers=None):
+        post_calls.append({"url": url, "payload": dict(payload)})
+        return 200, {"token": "pq_fresh_anon_tok_2", "user_id": "anon_fresh_2", "created": True}, None
+
+    def _mock_get_200(url: str, *, timeout: float = 5.0, token: str | None = None, extra_headers=None):
+        get_calls.append({"url": url, "token": token})
+        return 200, {"id": "anon_valid_1"}, None
+
+    monkeypatch.setattr(cli, "_http_post_json", _mock_post)
+    monkeypatch.setattr(cli, "_http_get_json", _mock_get_200)
+
+    cfg_valid: Dict[str, Any] = {
+        "server_url": server,
+        "device_id": "dev_valid_1111",
+        "api_token": "pq_valid_existing_tok",
+        "token": "pq_valid_existing_tok",
+    }
+    save_config(cfg_valid)
+
+    res_valid = cli.ensure_anonymous_auth(server, cfg_valid, install_method="cli", save=True)
+    assert res_valid["status"] == "existing"
+    assert res_valid["authenticated"] is True
+    assert len(post_calls) == 0
+    assert len(get_calls) == 1 and get_calls[0]["url"] == f"{server}/me"
+    assert get_calls[0]["token"] == "pq_valid_existing_tok"
+    assert cfg_valid["api_token"] == "pq_valid_existing_tok"
+    assert cfg_valid["token"] == "pq_valid_existing_tok"
+
+    # 2) Existing stale token (GET /me -> 401): mints fresh anonymous token, replaces api_token & token (0600)
+    monkeypatch.setattr(
+        cli,
+        "_http_get_json",
+        lambda url, *, timeout=5.0, token=None, extra_headers=None: (401, {"detail": "invalid token"}, "HTTP 401"),
+    )
+    cfg_stale: Dict[str, Any] = {
+        "server_url": server,
+        "device_id": "dev_stale_2222",
+        "api_token": "pq_stale_tok_old",
+        "token": "pq_stale_tok_old",
+        "user_id": "anon_old_1",
+    }
+    save_config(cfg_stale)
+
+    res_stale = cli.ensure_anonymous_auth(server, cfg_stale, install_method="cli", save=True)
+    assert res_stale["authenticated"] is True
+    assert res_stale.get("refreshed") is True
+    assert res_stale["status"] == "provisioned"
+    assert len(post_calls) == 1
+    assert post_calls[0]["url"] == f"{server}/api/v3/auth/anonymous"
+    assert cfg_stale["api_token"] == "pq_fresh_anon_tok_2"
+    assert cfg_stale["token"] == "pq_fresh_anon_tok_2"
+    assert cfg_stale["user_id"] == "anon_fresh_2"
+
+    saved_cfg = load_config()
+    assert saved_cfg["api_token"] == "pq_fresh_anon_tok_2"
+    assert saved_cfg["token"] == "pq_fresh_anon_tok_2"
+    assert stat.S_IMODE(config_path().stat().st_mode) == 0o600
+
+    # 3) Offline (GET /me -> 0): preserves existing token, returns status="existing_offline", 0 new POST calls
+    monkeypatch.setattr(
+        cli,
+        "_http_get_json",
+        lambda url, *, timeout=5.0, token=None, extra_headers=None: (0, None, "network unreachable"),
+    )
+    cfg_offline: Dict[str, Any] = {
+        "server_url": server,
+        "device_id": "dev_offline_3333",
+        "api_token": "pq_keep_offline_tok",
+        "token": "pq_keep_offline_tok",
+    }
+    save_config(cfg_offline)
+
+    res_offline = cli.ensure_anonymous_auth(server, cfg_offline, install_method="cli", save=True)
+    assert res_offline["status"] == "existing_offline"
+    assert res_offline["authenticated"] is True
+    assert len(post_calls) == 1  # No additional POST
+    assert cfg_offline["api_token"] == "pq_keep_offline_tok"
+    assert cfg_offline["token"] == "pq_keep_offline_tok"
+
+
+def test_pq_init_clears_offsets_when_recovering_stale_401_token(
+    isolated_env: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import sqlite3
+    from promptyq_client.pq_hooks import config_path, load_config, save_config
+    from promptyq_client.pq_tailer import default_offsets_db_path
+
+    server = "https://v3.92-5-14-65.sslip.io"
+    save_config(
+        {
+            "server_url": server,
+            "device_id": "dev_init_stale_99",
+            "api_token": "pq_stale_init_tok",
+            "token": "pq_stale_init_tok",
+        }
+    )
+
+    odb_path = default_offsets_db_path(home_dir=isolated_env)
+    odb = TailerOffsetDB(odb_path)
+    odb.sync_server_url(server)
+
+    dummy_log = tmp_path / "session.jsonl"
+    dummy_log.write_text('{"type":"user"}\n', encoding="utf-8")
+    odb.save_checkpoint(
+        dummy_log,
+        agent="claude",
+        inode=12345,
+        byte_offset=42,
+        file_size=42,
+        mtime_ns=1700000000000000000,
+        state={"cwd": str(tmp_path), "project_id": "proj_abc"},
+    )
+    odb.update_message_usage(
+        "claude",
+        "sess_1",
+        "msg_1",
+        {"input_tokens": 120, "output_tokens": 45},
+    )
+
+    with sqlite3.connect(odb_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM file_offsets").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM seen_message_usage").fetchone()[0] == 1
+        assert conn.execute("SELECT value FROM meta WHERE key = 'server_url'").fetchone()[0] == server
+
+    monkeypatch.setattr(
+        cli,
+        "_http_get_json",
+        lambda url, *, timeout=5.0, token=None, extra_headers=None: (401, {"detail": "unauthorized"}, "HTTP 401"),
+    )
+    monkeypatch.setattr(
+        cli,
+        "_http_post_json",
+        lambda url, payload, *, timeout=5.0, token=None, extra_headers=None: (
+            200,
+            {"token": "pq_fresh_init_tok", "user_id": "anon_init_fresh", "created": True},
+            None,
+        ),
+    )
+
+    rc = cli.main(
+        [
+            "init",
+            "--server",
+            server,
+            "--home-dir",
+            str(isolated_env),
+            "--no-skills",
+            "--no-statusline",
+            "--json",
+        ]
+    )
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["anonymous_auth"]["authenticated"] is True
+    assert out["anonymous_auth"]["refreshed"] is True
+
+    cfg = load_config()
+    assert cfg["api_token"] == "pq_fresh_init_tok"
+    assert cfg["token"] == "pq_fresh_init_tok"
+    assert stat.S_IMODE(config_path().stat().st_mode) == 0o600
+
+    with sqlite3.connect(odb_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM file_offsets").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM seen_message_usage").fetchone()[0] == 0
+        assert conn.execute("SELECT value FROM meta WHERE key = 'server_url'").fetchone()[0] == server
+
+
+def test_flush_spool_auto_recovers_from_http_401_once_and_respects_env_token(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from urllib.error import HTTPError
+    from promptyq_client import pq_hooks
+    from promptyq_client.pq_hooks import config_path, load_config, save_config
+
+    server = "https://v3.92-5-14-65.sslip.io"
+    batch_url = f"{server}/events/batch"
+    auth_url = f"{server}/api/v3/auth/anonymous"
+
+    class _FakeResp:
+        def __init__(self, status: int, payload: Dict[str, Any]) -> None:
+            self.status = status
+            self._body = json.dumps(payload).encode("utf-8")
+
+        def read(self) -> bytes:
+            return self._body
+
+        def __enter__(self) -> "_FakeResp":
+            return self
+
+        def __exit__(self, *args: Any) -> bool:
+            return False
+
+    save_config(
+        {
+            "server_url": server,
+            "device_id": "dev_spool_401",
+            "api_token": "pq_stale_spool_tok",
+            "token": "pq_stale_spool_tok",
+        }
+    )
+
+    spool = SpoolDB(isolated_env / ".promptyq" / "spool.sqlite3")
+    spool.enqueue_event(
+        {
+            "id": "ev_401_recover_1",
+            "event_type": "prompt_submitted",
+            "session_id": "sess_spool_1",
+            "timestamp": "2026-12-23T00:00:00+00:00",
+            "payload": {"text": "hello"},
+        }
+    )
+
+    requests_seen: List[Dict[str, Any]] = []
+    batch_attempts = 0
+
+    def _mock_urlopen(req: Any, timeout: float = 5.0):
+        nonlocal batch_attempts
+        url = req.full_url
+        auth_hdr = req.get_header("Authorization")
+        requests_seen.append({"url": url, "authorization": auth_hdr})
+        if url == batch_url:
+            batch_attempts += 1
+            if batch_attempts == 1:
+                assert auth_hdr == "Bearer pq_stale_spool_tok"
+                raise HTTPError(url, 401, "Unauthorized", hdrs=None, fp=io.BytesIO(b'{"detail":"invalid"}'))
+            assert auth_hdr == "Bearer pq_fresh_spool_tok"
+            return _FakeResp(200, {"accepted": 1})
+        if url == auth_url:
+            return _FakeResp(200, {"token": "pq_fresh_spool_tok", "user_id": "anon_spool_fresh"})
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(pq_hooks, "urlopen", _mock_urlopen)
+
+    flushed = pq_hooks.flush_spool(spool, endpoint=batch_url)
+    assert flushed == 1
+    assert spool.pending_event_count() == 0
+    assert [r["url"] for r in requests_seen] == [batch_url, auth_url, batch_url]
+    assert requests_seen[2]["authorization"] == "Bearer pq_fresh_spool_tok"
+
+    cfg = load_config()
+    assert cfg["api_token"] == "pq_fresh_spool_tok"
+    assert cfg["token"] == "pq_fresh_spool_tok"
+    assert stat.S_IMODE(config_path().stat().st_mode) == 0o600
+
+    # With explicit PROMPTYQ_ACCESS_TOKEN set in env: 401 must NOT be swallowed or auto-refreshed
+    monkeypatch.setenv("PROMPTYQ_ACCESS_TOKEN", "explicit_tok")
+    spool.enqueue_event(
+        {
+            "id": "ev_401_explicit_env_2",
+            "event_type": "prompt_submitted",
+            "session_id": "sess_spool_2",
+            "timestamp": "2026-12-23T00:01:00+00:00",
+            "payload": {"text": "explicit env token"},
+        }
+    )
+
+    env_requests: List[Dict[str, Any]] = []
+
+    def _mock_urlopen_env(req: Any, timeout: float = 5.0):
+        url = req.full_url
+        env_requests.append({"url": url, "authorization": req.get_header("Authorization")})
+        if url == auth_url:
+            raise AssertionError("Should not call anonymous auth when PROMPTYQ_ACCESS_TOKEN is set")
+        raise HTTPError(url, 401, "Unauthorized", hdrs=None, fp=io.BytesIO(b'{"detail":"invalid"}'))
+
+    monkeypatch.setattr(pq_hooks, "urlopen", _mock_urlopen_env)
+
+    with pytest.raises(HTTPError) as exc_info:
+        pq_hooks.flush_spool(spool, endpoint=batch_url)
+    assert exc_info.value.code == 401
+    assert len(env_requests) == 1
+    assert env_requests[0]["url"] == batch_url
+    assert env_requests[0]["authorization"] == "Bearer explicit_tok"
+    assert spool.pending_event_count() == 1
+
+
+def test_pq_score_auto_recovers_from_http_401_once_and_tail_max_age_days_flag(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from promptyq_client.pq_hooks import config_path, load_config, save_config
+    from promptyq_client.pq_tailer import TailStats
+
+    server = "https://v3.92-5-14-65.sslip.io"
+    save_config(
+        {
+            "server_url": server,
+            "device_id": "dev_score_401",
+            "api_token": "pq_stale_score_tok",
+            "token": "pq_stale_score_tok",
+        }
+    )
+
+    mini_calls: List[Dict[str, Any]] = []
+    post_calls: List[Dict[str, Any]] = []
+
+    def _mock_get(url: str, *, timeout: float = 5.0, token: str | None = None, extra_headers=None):
+        mini_calls.append({"url": url, "token": token})
+        if len(mini_calls) == 1:
+            assert token == "pq_stale_score_tok"
+            return 401, {"detail": "expired"}, "HTTP 401"
+        assert token == "pq_fresh_score_tok"
+        return (
+            200,
+            {
+                "project": {"id": "proj_score_1", "name": "demo-repo"},
+                "coach_view": {
+                    "overall_score": 87,
+                    "efficiency_score": 82,
+                    "waste_pct": 12,
+                },
+            },
+            None,
+        )
+
+    def _mock_post(url: str, payload: Dict[str, Any], *, timeout: float = 5.0, token: str | None = None, extra_headers=None):
+        post_calls.append({"url": url, "payload": dict(payload)})
+        return 200, {"token": "pq_fresh_score_tok", "user_id": "anon_score_fresh"}, None
+
+    monkeypatch.setattr(cli, "_http_get_json", _mock_get)
+    monkeypatch.setattr(cli, "_http_post_json", _mock_post)
+
+    rc_score = cli.main(["score", "--home-dir", str(isolated_env), "--project", "proj_score_1"])
+    assert rc_score == 0
+    score_out = capsys.readouterr().out
+    assert "87/100" in score_out
+    assert len(mini_calls) == 2
+    assert all("/api/v3/me/mini" in c["url"] for c in mini_calls)
+    assert len(post_calls) == 1
+    assert post_calls[0]["url"] == f"{server}/api/v3/auth/anonymous"
+
+    cfg = load_config()
+    assert cfg["api_token"] == "pq_fresh_score_tok"
+    assert cfg["token"] == "pq_fresh_score_tok"
+    assert stat.S_IMODE(config_path().stat().st_mode) == 0o600
+
+    # Verify `pq tail --once --max-age-days 7` forwards max_age_days=7 into tail_once
+    captured_tail_kwargs: Dict[str, Any] = {}
+
+    def _fake_tail_once(**kwargs: Any) -> TailStats:
+        captured_tail_kwargs.update(kwargs)
+        return TailStats()
+
+    monkeypatch.setattr(cli, "tail_once", _fake_tail_once)
+
+    rc_tail = cli.main(["tail", "--once", "--max-age-days", "7", "--home-dir", str(isolated_env), "--json"])
+    assert rc_tail == 0
+    _ = json.loads(capsys.readouterr().out)
+    assert captured_tail_kwargs.get("max_age_days") == 7
+
 
 
 

@@ -363,6 +363,12 @@ def is_telemetry_enabled(cfg: Optional[Dict[str, Any]] = None) -> bool:
     return conf.get("telemetry") is not False
 
 
+def _has_explicit_env_token() -> bool:
+    return bool(
+        (os.environ.get("PROMPTYQ_ACCESS_TOKEN") or os.environ.get("PROMPTIQ_ACCESS_TOKEN") or "").strip()
+    )
+
+
 def ensure_anonymous_auth(
     server_url: str,
     cfg: Dict[str, Any],
@@ -371,8 +377,17 @@ def ensure_anonymous_auth(
     timeout: float = 4.0,
     save: bool = True,
     config_file: str | Path | None = None,
+    force_refresh: bool = False,
+    verify_existing: bool = True,
 ) -> Dict[str, Any]:
-    """Mint a zero-signup anonymous device token for non-loopback HTTPS servers when no token exists.
+    """Mint or auto-refresh a zero-signup anonymous device token for non-loopback HTTPS servers.
+
+    When an existing token is present and ``force_refresh`` is False:
+    - If ``verify_existing`` is True, probes ``GET <base>/me`` with the existing bearer token.
+      - HTTP 2xx: keeps token and returns ``status="existing"``.
+      - HTTP 401: clears the stale token and mints a fresh anonymous token (``refreshed=True``).
+      - Network error (status 0) or 5xx/other: preserves the existing token offline and returns
+        ``status="existing_offline"``.
 
     Respects GDPR opt-out (`PROMPTYQ_TELEMETRY=0` or `cfg['telemetry'] is False`) by omitting
     telemetry metadata fields (`install_method`, `client_version`, `os`) and sending `DNT: 1`
@@ -383,20 +398,66 @@ def ensure_anonymous_auth(
     if parsed.scheme != "https" or not parsed.netloc or _is_loopback_url(base):
         return {"status": "skipped_local", "authenticated": bool(cfg.get("api_token") or cfg.get("token"))}
 
+    telemetry_on = is_telemetry_enabled(cfg)
     existing_tok = str(cfg.get("api_token") or cfg.get("token") or "").strip()
-    if existing_tok:
-        return {
-            "status": "existing",
-            "authenticated": True,
-            "device_id": cfg.get("device_id"),
-        }
+    was_refreshed = False
+
+    if existing_tok and not force_refresh:
+        if not verify_existing:
+            return {
+                "status": "existing",
+                "authenticated": True,
+                "device_id": cfg.get("device_id"),
+            }
+        verify_timeout = min(float(timeout), 3.0)
+        verify_headers: Optional[Dict[str, str]] = None if telemetry_on else {"DNT": "1"}
+        if verify_headers:
+            try:
+                v_status, _v_data, v_err = _http_get_json(
+                    f"{base}/me",
+                    timeout=verify_timeout,
+                    token=existing_tok,
+                    extra_headers=verify_headers,
+                )
+            except TypeError:
+                v_status, _v_data, v_err = _http_get_json(
+                    f"{base}/me",
+                    timeout=verify_timeout,
+                    token=existing_tok,
+                )
+        else:
+            v_status, _v_data, v_err = _http_get_json(
+                f"{base}/me",
+                timeout=verify_timeout,
+                token=existing_tok,
+            )
+
+        if v_err is None and (200 <= v_status < 300):
+            return {
+                "status": "existing",
+                "authenticated": True,
+                "device_id": cfg.get("device_id"),
+            }
+        if v_status == 401:
+            cfg.pop("token", None)
+            cfg.pop("api_token", None)
+            was_refreshed = True
+        else:
+            return {
+                "status": "existing_offline",
+                "authenticated": True,
+                "device_id": cfg.get("device_id"),
+            }
+    elif force_refresh:
+        cfg.pop("token", None)
+        cfg.pop("api_token", None)
+        was_refreshed = True
 
     device_id = str(cfg.get("device_id") or "").strip()
     if not device_id:
         device_id = uuid.uuid4().hex
         cfg["device_id"] = device_id
 
-    telemetry_on = is_telemetry_enabled(cfg)
     req_payload: Dict[str, Any] = {
         "device_id": device_id,
         "set_cookie": False,
@@ -433,27 +494,36 @@ def ensure_anonymous_auth(
         tok = str(data.get("token") or data.get("api_token") or "").strip()
         if tok:
             cfg["api_token"] = tok
-            if data.get("user_id") and not cfg.get("user_id"):
+            cfg["token"] = tok
+            if data.get("user_id") and (was_refreshed or not cfg.get("user_id")):
                 cfg["user_id"] = str(data["user_id"])
             if save:
                 save_config(cfg, path=config_file)
-            return {
+            res: Dict[str, Any] = {
                 "status": "provisioned",
                 "authenticated": True,
                 "device_id": device_id,
                 "user_id": data.get("user_id"),
                 "telemetry_sent": telemetry_on,
             }
+            if was_refreshed:
+                res["refreshed"] = True
+            if "created" in data:
+                res["created"] = bool(data.get("created"))
+            return res
 
     if save:
         save_config(cfg, path=config_file)
-    return {
+    fail_res: Dict[str, Any] = {
         "status": "offline_skipped",
         "authenticated": False,
         "device_id": device_id,
         "telemetry_sent": telemetry_on,
         "error": err or f"HTTP {status}",
     }
+    if was_refreshed:
+        fail_res["refreshed"] = False
+    return fail_res
 
 
 def check_server_health(
@@ -786,6 +856,24 @@ def _refresh_score_cache(
         params = urlencode({"days": max(1, min(90, int(days))), "project_id": pid})
         url = f"{srv}/api/v3/me/mini?{params}"
         status, data, err = _http_get_json(url, timeout=timeout, token=token or None)
+        parsed_srv = urlparse(srv)
+        if (
+            status == 401
+            and not _has_explicit_env_token()
+            and parsed_srv.scheme == "https"
+            and not _is_loopback_url(srv)
+        ):
+            refreshed = ensure_anonymous_auth(
+                srv,
+                cfg,
+                install_method="cli",
+                save=True,
+                config_file=_config_path_for_home(home_dir),
+                force_refresh=True,
+            )
+            new_tok = resolve_token(cfg)
+            if refreshed.get("authenticated") and new_tok:
+                status, data, err = _http_get_json(url, timeout=timeout, token=new_tok)
         if err is not None or not (200 <= status < 300) or not isinstance(data, dict):
             return None
         saved = _save_score_cache(pid, data, home_dir=home_dir)
@@ -916,12 +1004,21 @@ def _cmd_init(args: argparse.Namespace, st: _Style) -> int:
     if not args.dry_run:
         cfg["server_url"] = server_url
         save_config(cfg)
+        odb_path = default_offsets_db_path(home_dir=home_dir) if home_dir is not None else None
         try:
-            odb_path = default_offsets_db_path(home_dir=home_dir) if home_dir is not None else None
             TailerOffsetDB(odb_path).sync_server_url(server_url)
         except Exception:
             pass
         anon_auth = ensure_anonymous_auth(server_url, cfg, install_method="cli", save=True)
+        if (
+            anon_auth.get("refreshed")
+            or anon_auth.get("created")
+            or anon_auth.get("status") == "provisioned"
+        ):
+            try:
+                TailerOffsetDB(odb_path).clear_offsets()
+            except Exception:
+                pass
         ensure_projects_registry(opt_in_only=True, home_dir=home_dir)
 
     hooks_res = install_hooks(agents, home_dir=home_dir, dry_run=bool(args.dry_run))
@@ -1547,6 +1644,8 @@ def _cmd_tail(args: argparse.Namespace, st: _Style) -> int:
 
     home_dir = Path(args.home_dir).expanduser() if args.home_dir else None
     endpoint = args.server or None
+    raw_max_age = getattr(args, "max_age_days", None)
+    max_age_days = int(raw_max_age) if raw_max_age is not None and int(raw_max_age) > 0 else None
 
     if args.watch and not args.once:
         if not args.json:
@@ -1565,6 +1664,7 @@ def _cmd_tail(args: argparse.Namespace, st: _Style) -> int:
             agents=agents,
             flush=bool(args.flush),
             endpoint=endpoint,
+            max_age_days=max_age_days,
             only_enabled_projects=not bool(args.all_projects),
             project_id_filter=args.project_id,
             home_dir=home_dir,
@@ -1885,8 +1985,10 @@ def _cmd_score(args: argparse.Namespace, st: _Style) -> int:
 
     token = resolve_token(cfg)
     parsed_srv = urlparse(server_url)
+    just_provisioned = False
     if not token and parsed_srv.scheme == "https" and not _is_loopback_url(server_url):
-        ensure_anonymous_auth(server_url, cfg, install_method="cli", save=True)
+        boot = ensure_anonymous_auth(server_url, cfg, install_method="cli", save=True)
+        just_provisioned = bool(boot.get("status") == "provisioned")
         token = resolve_token(cfg)
 
     project_id = (args.project or "").strip() if args.project else ""
@@ -1904,6 +2006,24 @@ def _cmd_score(args: argparse.Namespace, st: _Style) -> int:
     url = f"{server_url}/api/v3/me/mini?{urlencode(params)}"
 
     status, data, err = _http_get_json(url, timeout=6.0, token=token or None)
+    if (
+        status == 401
+        and not just_provisioned
+        and not _has_explicit_env_token()
+        and parsed_srv.scheme == "https"
+        and not _is_loopback_url(server_url)
+    ):
+        refreshed = ensure_anonymous_auth(
+            server_url,
+            cfg,
+            install_method="cli",
+            save=True,
+            config_file=_config_path_for_home(home_dir),
+            force_refresh=True,
+        )
+        new_tok = resolve_token(cfg)
+        if refreshed.get("authenticated") and new_tok:
+            status, data, err = _http_get_json(url, timeout=6.0, token=new_tok)
     if err is not None or not (200 <= status < 300) or not isinstance(data, dict):
         if refresh_only:
             return 1
@@ -2101,6 +2221,24 @@ def _fetch_watch_snapshot(
             params["project_id"] = project_id
         url = f"{srv}/api/v3/me/mini?{urlencode(params)}"
         status, data, err = _http_get_json(url, timeout=timeout, token=token or None)
+        parsed_srv = urlparse(srv)
+        if (
+            status == 401
+            and not _has_explicit_env_token()
+            and parsed_srv.scheme == "https"
+            and not _is_loopback_url(srv)
+        ):
+            refreshed = ensure_anonymous_auth(
+                srv,
+                cfg,
+                install_method="cli",
+                save=True,
+                config_file=cfg_file,
+                force_refresh=True,
+            )
+            new_tok = resolve_token(cfg)
+            if refreshed.get("authenticated") and new_tok:
+                status, data, err = _http_get_json(url, timeout=timeout, token=new_tok)
         if err is None and (200 <= status < 300) and isinstance(data, dict):
             cache_pid = project_id
             if not cache_pid and isinstance(data.get("project"), dict):
@@ -3234,6 +3372,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_tail.add_argument("--agents", default=None, help="Comma-separated agents (claude,codex,gemini).")
     p_tail.add_argument("--interval", type=float, default=2.0, help="Polling interval in seconds for --watch.")
     p_tail.add_argument("--server", default=None, help="Override server URL.")
+    p_tail.add_argument(
+        "--max-age-days",
+        type=int,
+        default=None,
+        help="Only ingest transcripts modified within the last N days (older files bookmarked at EOF).",
+    )
     p_tail.add_argument("--all-projects", action="store_true", help="Include untracked projects.")
     p_tail.add_argument("--project-id", default=None, help="Filter to a single project ID.")
     p_tail.add_argument("--home-dir", default=None, help="Override home directory.")
