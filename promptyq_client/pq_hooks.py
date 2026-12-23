@@ -19,6 +19,7 @@ import re
 import shutil
 import struct
 import sys
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -669,15 +670,24 @@ def flush_spool(
     token: str | None = None,
     timeout: float = 0.5,
     batch_size: int = 100,
-    max_batches: int = 1,
+    max_batches: Optional[int] = 1,
+    max_seconds: Optional[float] = None,
     sender: Optional[Callable[[str, bytes, float], None]] = None,
 ) -> int:
-    """Flush buffered events from ``spool`` to PromptyQ server; returns count flushed."""
+    """Flush buffered events from ``spool`` to PromptyQ server; returns count flushed.
+
+    Passing ``max_batches=None`` or ``max_batches <= 0`` drains the spool until empty
+    (bounded by a safety cap of 10,000 batches and optional ``max_seconds`` wall-clock guard).
+    """
     target = resolve_batch_endpoint(endpoint)
     explicit_token = token is not None or _has_explicit_env_token()
     tok = token if token is not None else resolve_token()
+    limit_batches = 10_000 if (max_batches is None or int(max_batches) <= 0) else int(max_batches)
+    deadline = (time.monotonic() + float(max_seconds)) if (max_seconds is not None and max_seconds > 0) else None
     total = 0
-    for _ in range(max(1, max_batches)):
+    for batch_idx in range(limit_batches):
+        if batch_idx > 0 and deadline is not None and time.monotonic() >= deadline:
+            break
         rows = spool.fetch_events(limit=batch_size)
         if not rows:
             break

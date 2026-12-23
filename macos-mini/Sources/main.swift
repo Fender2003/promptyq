@@ -741,7 +741,7 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
     private static let autoStartCooldownSeconds: TimeInterval = 10.0
     private static let autoStartTimeoutSeconds: TimeInterval = 18.0
     private static let remoteTailSyncIntervalSeconds: TimeInterval = 30.0
-    private static let remoteTailSyncTimeoutSeconds: TimeInterval = 20.0
+    private static let remoteTailSyncTimeoutSeconds: TimeInterval = 60.0
     private static let expandedWidth: CGFloat = 332
     private static let collapsedWidth: CGFloat = 44
     private static let dragBarHeight: CGFloat = 14
