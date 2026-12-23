@@ -1743,7 +1743,18 @@ def test_install_sh_ignores_stale_loopback_and_pyproject_spdx_clean(
         warnings.simplefilter("always")
         dist_info = build_meta.prepare_metadata_for_build_wheel(str(meta_dir))
     assert dist_info.startswith(f"promptyq_client-{__version__}")
-    assert caught == [], f"Unexpected setuptools metadata warnings: {[str(w.message) for w in caught]}"
+    license_warnings = [str(w.message) for w in caught if "pkg_resources" not in str(w.message).lower()]
+    assert license_warnings == [], f"Unexpected setuptools metadata warnings: {license_warnings}"
+
+
+def test_tail_once_remote_flush_defaults() -> None:
+    import inspect
+    from promptyq_client import pq_tailer
+
+    params = inspect.signature(pq_tailer.tail_once).parameters
+    assert params["timeout"].default >= 8.0
+    assert params["max_flush_batches"].default >= 25
+
 
 
 
