@@ -2217,6 +2217,112 @@ def test_public_docs_md_and_readme_links() -> None:
         assert required in combined
 
 
+def test_macos_mini_auto_remote_tail_sync_and_install_sh_flush(tmp_path: Path) -> None:
+    import os
+    import plistlib
+    import subprocess
+
+    repo_root = Path(__file__).resolve().parent.parent
+
+    # 1) macos-mini/Sources/main.swift auto remote tail sync symbols & JS bridge
+    main_swift = (repo_root / "macos-mini" / "Sources" / "main.swift").read_text(encoding="utf-8")
+    for token in (
+        "syncLocalTranscriptsIfRemote",
+        "startRemoteTailSyncTimer",
+        "isRemoteTailSyncRunning",
+        '"syncLocalTail"',
+        "remoteTailSyncTimer?.invalidate()",
+        "window.PQMini.refresh()",
+    ):
+        assert token in main_swift, f"Missing expected symbol {token!r} in macos-mini/Sources/main.swift"
+
+    # 2) install.sh checks projects.json and runs `tail --once --flush` non-fatally after `pq init`
+    install_sh_path = repo_root / "install.sh"
+    install_sh = install_sh_path.read_text(encoding="utf-8")
+    init_idx = install_sh.find('pq" init')
+    projects_idx = install_sh.find("projects.json", init_idx)
+    tail_idx = install_sh.find("tail --once --flush", projects_idx)
+    assert init_idx != -1, "Missing pq init invocation in install.sh"
+    assert projects_idx != -1 and projects_idx > init_idx, "install.sh must check projects.json after pq init"
+    assert tail_idx != -1 and tail_idx > projects_idx, "install.sh must run tail --once --flush after checking projects.json"
+    tail_line = install_sh[tail_idx:].splitlines()[0]
+    assert "|| true" in tail_line, f"Expected non-fatal `|| true` on tail flush line, got: {tail_line!r}"
+
+    # Runtime verification of install.sh flush gating & non-fatal failure handling
+    def _run_install_case(case_name: str, with_projects_json: bool, fail_tail: bool) -> List[str]:
+        fake_home = tmp_path / f"flush_{case_name}"
+        pq_home = fake_home / ".promptyq"
+        venv_bin = pq_home / "venv" / "bin"
+        venv_bin.mkdir(parents=True)
+
+        (venv_bin / "python").symlink_to(sys.executable)
+        pip_stub = venv_bin / "pip"
+        pip_stub.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        pip_stub.chmod(0o755)
+
+        calls_log = fake_home / "pq_calls.log"
+        tail_rc = 1 if fail_tail else 0
+        pq_stub = venv_bin / "pq"
+        pq_stub.write_text(
+            f'#!/usr/bin/env bash\n'
+            f'printf "%s\\n" "$*" >> "{calls_log}"\n'
+            f'if [[ "${{1:-}}" == "tail" ]]; then exit {tail_rc}; fi\n'
+            f'exit 0\n',
+            encoding="utf-8",
+        )
+        pq_stub.chmod(0o755)
+        pq_run_stub = venv_bin / "pq-run"
+        pq_run_stub.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        pq_run_stub.chmod(0o755)
+
+        if with_projects_json:
+            (pq_home / "projects.json").write_text(json.dumps({"projects": {}}), encoding="utf-8")
+
+        env = dict(os.environ)
+        env["HOME"] = str(fake_home)
+        env.pop("PROMPTYQ_SERVER_URL", None)
+        env.pop("PROMPTYQ_HOME", None)
+
+        proc = subprocess.run(
+            ["bash", str(install_sh_path), "--no-launch", "--no-app"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, f"install.sh failed ({case_name}):\n{proc.stdout}\n{proc.stderr}"
+        return calls_log.read_text(encoding="utf-8").splitlines() if calls_log.is_file() else []
+
+    calls_with_projects = _run_install_case("with_projects_nonfatal", with_projects_json=True, fail_tail=True)
+    assert len(calls_with_projects) == 2, calls_with_projects
+    assert calls_with_projects[0].startswith("init "), calls_with_projects
+    assert calls_with_projects[1] == "tail --once --flush", calls_with_projects
+
+    calls_without_projects = _run_install_case("without_projects", with_projects_json=False, fail_tail=False)
+    assert len(calls_without_projects) == 1, calls_without_projects
+    assert calls_without_projects[0].startswith("init "), calls_without_projects
+
+    # 3) Version 3.3.4 matches __version__ across all client manifests & macOS sources
+    assert __version__ == "3.3.4"
+
+    plist_data = plistlib.loads((repo_root / "macos-mini" / "Info.plist").read_bytes())
+    assert plist_data["CFBundleShortVersionString"] == __version__
+
+    assert f'defaultVersion = "{__version__}"' in main_swift
+    assert f"PromptyQMini/{__version__}" in main_swift
+
+    pyproject_text = (repo_root / "pyproject.toml").read_text(encoding="utf-8")
+    assert f'version = "{__version__}"' in pyproject_text
+
+    plugin_json = json.loads((repo_root / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    assert plugin_json["version"] == __version__
+
+    marketplace_json = json.loads((repo_root / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+    assert marketplace_json["metadata"]["version"] == __version__
+    assert marketplace_json["plugins"][0]["version"] == __version__
+
+
+
 
 
 

@@ -22,7 +22,7 @@ let DEFAULT_HOSTED_SERVER_URL = "https://v3.92-5-14-65.sslip.io"
 // MARK: - Client Version & Update Helpers
 
 enum ClientVersion {
-    static let defaultVersion = "3.3.3"
+    static let defaultVersion = "3.3.4"
 
     static let current: String = {
         if let raw = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
@@ -740,6 +740,8 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
     private static let panelTopYKey = "promptyq.panelTopY"
     private static let autoStartCooldownSeconds: TimeInterval = 10.0
     private static let autoStartTimeoutSeconds: TimeInterval = 18.0
+    private static let remoteTailSyncIntervalSeconds: TimeInterval = 30.0
+    private static let remoteTailSyncTimeoutSeconds: TimeInterval = 20.0
     private static let expandedWidth: CGFloat = 332
     private static let collapsedWidth: CGFloat = 44
     private static let dragBarHeight: CGFloat = 14
@@ -771,6 +773,8 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
     private var isMiniLoaded = false
     private var miniLoadGeneration: UInt64 = 0
     private var isBootstrappingClient = false
+    private var isRemoteTailSyncRunning = false
+    private var remoteTailSyncTimer: Timer?
     private var lastAutoStartAttempt: Date?
     private var isAutoStartingLocalServer = false
     private var isFolderPickerOpen = false
@@ -814,11 +818,15 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
         setDrawerState(.expanded, animated: true)
         if !ServerURLValidator.isLoopbackURL(serverURL) && !watcher.hasAPITokenSync() {
             runFirstLaunchBootstrapIfNeeded { [weak self] in
-                self?.loadMiniURL(clearCache: true)
+                guard let self = self else { return }
+                self.loadMiniURL(clearCache: true)
+                self.syncLocalTranscriptsIfRemote(notifyWebViewOnDone: true)
             }
         } else {
             loadMiniURL(clearCache: true)
+            syncLocalTranscriptsIfRemote(notifyWebViewOnDone: true)
         }
+        startRemoteTailSyncTimer()
         checkForClientUpdate()
     }
 
@@ -831,6 +839,8 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        remoteTailSyncTimer?.invalidate()
+        remoteTailSyncTimer = nil
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "promptyq")
         hotKey?.unregister()
         watcher.stop()
@@ -1096,7 +1106,7 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
-        config.applicationNameForUserAgent = "PromptyQMini/3.3.3"
+        config.applicationNameForUserAgent = "PromptyQMini/3.3.4"
         config.userContentController.add(self, name: "promptyq")
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
 
@@ -1669,6 +1679,81 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
         }
     }
 
+    // MARK: Automatic Remote Transcript Sync
+
+    private func startRemoteTailSyncTimer() {
+        remoteTailSyncTimer?.invalidate()
+        let timer = Timer.scheduledTimer(
+            withTimeInterval: Self.remoteTailSyncIntervalSeconds,
+            repeats: true
+        ) { [weak self] _ in
+            self?.syncLocalTranscriptsIfRemote(notifyWebViewOnDone: true)
+        }
+        timer.tolerance = 3.0
+        remoteTailSyncTimer = timer
+    }
+
+    private func syncLocalTranscriptsIfRemote(notifyWebViewOnDone: Bool = true) {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { [weak self] in
+                self?.syncLocalTranscriptsIfRemote(notifyWebViewOnDone: notifyWebViewOnDone)
+            }
+            return
+        }
+        let targetServerURL = serverURL
+        guard !ServerURLValidator.isLoopbackURL(targetServerURL),
+              !isRemoteTailSyncRunning,
+              let pqBin = Self.findExecutablePQPath() else {
+            return
+        }
+        isRemoteTailSyncRunning = true
+        let timeoutSeconds = Self.remoteTailSyncTimeoutSeconds
+
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: pqBin)
+            process.arguments = ["tail", "--once", "--flush"]
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+
+            let exitSemaphore = DispatchSemaphore(value: 0)
+            process.terminationHandler = { _ in
+                exitSemaphore.signal()
+            }
+
+            do {
+                try process.run()
+                let waitResult = exitSemaphore.wait(timeout: .now() + timeoutSeconds)
+                if waitResult != .success && process.isRunning {
+                    process.terminate()
+                }
+            } catch {
+                process.terminationHandler = nil
+            }
+
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.isRemoteTailSyncRunning = false
+                guard notifyWebViewOnDone,
+                      self.isMiniLoaded,
+                      self.serverURL == targetServerURL,
+                      !ServerURLValidator.isLoopbackURL(self.serverURL),
+                      let wv = self.webView,
+                      let currentURL = wv.url,
+                      let base = URL(string: self.serverURL),
+                      ServerURLValidator.originKey(currentURL) == ServerURLValidator.originKey(base),
+                      Self.isMiniPath(currentURL.path) else {
+                    return
+                }
+                wv.evaluateJavaScript(
+                    "if(window.PQMini&&typeof window.PQMini.refresh==='function'){window.PQMini.refresh();}",
+                    completionHandler: nil
+                )
+            }
+        }
+    }
+
     private func syncProjectIntoWebView() {
         guard let wv = webView else { return }
         guard let pid = activeProject.projectId, !pid.isEmpty else { return }
@@ -1759,6 +1844,7 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
 
     @objc private func menuReload() {
         loadMiniURL(clearCache: true)
+        syncLocalTranscriptsIfRemote(notifyWebViewOnDone: true)
     }
 
     @objc private func menuOpenUpdate() {
@@ -2139,8 +2225,13 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
                     self?.openProjectFolderPicker()
                 }
             }
+        case "syncLocalTail":
+            if Self.isMiniPath(frameURL.path) {
+                syncLocalTranscriptsIfRemote(notifyWebViewOnDone: true)
+            }
         case "reload":
             loadMiniURL(clearCache: true)
+            syncLocalTranscriptsIfRemote(notifyWebViewOnDone: true)
         default:
             break
         }
