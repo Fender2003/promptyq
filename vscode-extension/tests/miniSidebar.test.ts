@@ -1647,18 +1647,23 @@ describe("Zero-Clutter Coach View parsers, triggerServerRefresh & copyRewrite", 
     expect(css).not.toContain("--pq-indigo");
     expect(css).not.toContain("#lastPromptScorePill");
 
-    // 3-tone custom properties defined for both dark (:root) and light (body.vscode-light) themes
+    // 3-tone Nordic Midnight-Blue custom properties defined for both dark (:root) and light (body.vscode-light) themes
     const rootVars = ruleBodyFor(":root");
-    expect(rootVars).toMatch(/--pq-neutral-bar\s*:/);
-    expect(rootVars).toMatch(/--pq-neutral-score\s*:/);
-    expect(rootVars).toMatch(/--pq-good\s*:\s*#62aa8e/i);
-    expect(rootVars).toMatch(/--pq-low\s*:\s*#cc747a/i);
+    expect(rootVars).toMatch(/--pq-neutral-bar\s*:\s*#5d92dc/i);
+    expect(rootVars).toMatch(/--pq-neutral-score\s*:\s*#c5daf7/i);
+    expect(rootVars).toMatch(/--pq-good\s*:\s*#4ea885/i);
+    expect(rootVars).toMatch(/--pq-low\s*:\s*#c96d7a/i);
 
     const lightVars = ruleBodyFor("body.vscode-light");
-    expect(lightVars).toMatch(/--pq-neutral-bar\s*:/);
-    expect(lightVars).toMatch(/--pq-neutral-score\s*:/);
-    expect(lightVars).toMatch(/--pq-good\s*:\s*#2b6e58/i);
-    expect(lightVars).toMatch(/--pq-low\s*:\s*#9b464c/i);
+    expect(lightVars).toMatch(/--pq-neutral-bar\s*:\s*#3366ad/i);
+    expect(lightVars).toMatch(/--pq-neutral-score\s*:\s*#1d4278/i);
+    expect(lightVars).toMatch(/--pq-good\s*:\s*#267358/i);
+    expect(lightVars).toMatch(/--pq-low\s*:\s*#a84654/i);
+
+    // .mini-mastery-cell must be explicitly left-aligned (stretch + text-align: left)
+    const masteryCell = ruleBodyFor(".mini-mastery-cell");
+    expect(masteryCell).toMatch(/text-align\s*:\s*left\b/i);
+    expect(masteryCell).toMatch(/align-items\s*:\s*stretch\b/i);
 
     // .mini-fill 3-tone bars
     expect(ruleBodyFor(".mini-fill.tone-good")).toMatch(/background\s*:\s*var\(--pq-good\)/);

@@ -22,7 +22,7 @@ let DEFAULT_HOSTED_SERVER_URL = "https://v3.92-5-14-65.sslip.io"
 // MARK: - Client Version & Update Helpers
 
 enum ClientVersion {
-    static let defaultVersion = "3.3.0"
+    static let defaultVersion = "3.3.1"
 
     static let current: String = {
         if let raw = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
@@ -814,10 +814,10 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
         setDrawerState(.expanded, animated: true)
         if !ServerURLValidator.isLoopbackURL(serverURL) && !watcher.hasAPITokenSync() {
             runFirstLaunchBootstrapIfNeeded { [weak self] in
-                self?.loadMiniURL()
+                self?.loadMiniURL(clearCache: true)
             }
         } else {
-            loadMiniURL()
+            loadMiniURL(clearCache: true)
         }
         checkForClientUpdate()
     }
@@ -1079,9 +1079,9 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
         blurView.blendingMode = .behindWindow
         blurView.state = .active
         blurView.layer?.backgroundColor = NSColor(
-            srgbRed: 14.0 / 255.0,
-            green: 16.0 / 255.0,
-            blue: 20.0 / 255.0,
+            srgbRed: 11.0 / 255.0,
+            green: 17.0 / 255.0,
+            blue: 32.0 / 255.0,
             alpha: 0.96
         ).cgColor
 
@@ -1096,6 +1096,7 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
+        config.applicationNameForUserAgent = "PromptyQMini/3.3.1"
         config.userContentController.add(self, name: "promptyq")
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
 
@@ -1111,9 +1112,9 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
         wv.uiDelegate = self
         wv.setValue(false, forKey: "drawsBackground")
         wv.underPageBackgroundColor = NSColor(
-            srgbRed: 14.0 / 255.0,
-            green: 16.0 / 255.0,
-            blue: 20.0 / 255.0,
+            srgbRed: 11.0 / 255.0,
+            green: 17.0 / 255.0,
+            blue: 32.0 / 255.0,
             alpha: 1.0
         )
 
@@ -1481,59 +1482,90 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
         return true
     }
 
-    private func loadMiniURL() {
+    private func clearWebViewCaches(completion: @escaping () -> Void) {
+        let cacheTypes: Set<String> = [
+            WKWebsiteDataTypeDiskCache,
+            WKWebsiteDataTypeMemoryCache
+        ]
+        WKWebsiteDataStore.default().removeData(
+            ofTypes: cacheTypes,
+            modifiedSince: Date.distantPast
+        ) {
+            DispatchQueue.main.async {
+                completion()
+            }
+        }
+    }
+
+    private func loadMiniURL(clearCache: Bool = false) {
         guard let baseURL = buildMiniURL() else { return }
         let requestedServer = serverURL
         miniLoadGeneration &+= 1
         let generation = miniLoadGeneration
         isMiniLoaded = false
 
-        // For non-loopback servers with a saved api_token, exchange via POST /auth/web-handoff
-        // (Authorization: Bearer header only; token never enters URLs or logs) so WKWebView
-        // receives an HttpOnly pq_session cookie matching the CLI user_id with zero login prompt.
-        if !ServerURLValidator.isLoopbackURL(requestedServer),
-           let token = watcher.readAPITokenForHandoffSync(),
-           let normalized = ServerURLValidator.normalizedBaseURL(requestedServer),
-           let handoffURL = URL(string: "\(normalized)/auth/web-handoff") {
-            var req = URLRequest(url: handoffURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6.0)
-            req.httpMethod = "POST"
-            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            req.setValue("application/json", forHTTPHeaderField: "Accept")
-            req.setValue("promptyq-mini/\(Self.clientVersion)", forHTTPHeaderField: "User-Agent")
+        let performLoad: () -> Void = { [weak self] in
+            guard let self = self,
+                  self.miniLoadGeneration == generation,
+                  self.serverURL == requestedServer else {
+                return
+            }
 
-            URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
-                var finalURL = baseURL
-                if error == nil,
-                   let http = response as? HTTPURLResponse,
-                   (200...299).contains(http.statusCode),
-                   let data = data,
-                   let raw = try? JSONSerialization.jsonObject(with: data, options: []),
-                   let dict = raw as? [String: Any],
-                   let codeRaw = dict["code"] as? String {
-                    let code = codeRaw.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if Self.isValidHandoffCode(code),
-                       var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) {
-                        comps.fragment = "handoff=\(code)"
-                        if let handoffTarget = comps.url {
-                            finalURL = handoffTarget
+            // For non-loopback servers with a saved api_token, exchange via POST /auth/web-handoff
+            // (Authorization: Bearer header only; token never enters URLs or logs) so WKWebView
+            // receives an HttpOnly pq_session cookie matching the CLI user_id with zero login prompt.
+            if !ServerURLValidator.isLoopbackURL(requestedServer),
+               let token = self.watcher.readAPITokenForHandoffSync(),
+               let normalized = ServerURLValidator.normalizedBaseURL(requestedServer),
+               let handoffURL = URL(string: "\(normalized)/auth/web-handoff") {
+                var req = URLRequest(url: handoffURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6.0)
+                req.httpMethod = "POST"
+                req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                req.setValue("application/json", forHTTPHeaderField: "Accept")
+                req.setValue("PromptyQMini/\(Self.clientVersion)", forHTTPHeaderField: "User-Agent")
+
+                URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+                    var finalURL = baseURL
+                    if error == nil,
+                       let http = response as? HTTPURLResponse,
+                       (200...299).contains(http.statusCode),
+                       let data = data,
+                       let raw = try? JSONSerialization.jsonObject(with: data, options: []),
+                       let dict = raw as? [String: Any],
+                       let codeRaw = dict["code"] as? String {
+                        let code = codeRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if Self.isValidHandoffCode(code),
+                           var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) {
+                            comps.fragment = "handoff=\(code)"
+                            if let handoffTarget = comps.url {
+                                finalURL = handoffTarget
+                            }
                         }
                     }
-                }
-                DispatchQueue.main.async { [weak self] in
-                    guard let self = self,
-                          self.miniLoadGeneration == generation,
-                          self.serverURL == requestedServer else {
-                        return
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self = self,
+                              self.miniLoadGeneration == generation,
+                              self.serverURL == requestedServer else {
+                            return
+                        }
+                        self.webView?.load(
+                            URLRequest(url: finalURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+                        )
                     }
-                    self.webView?.load(
-                        URLRequest(url: finalURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
-                    )
-                }
-            }.resume()
-            return
+                }.resume()
+                return
+            }
+
+            self.webView?.load(
+                URLRequest(url: baseURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+            )
         }
 
-        webView?.load(URLRequest(url: baseURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20))
+        if clearCache {
+            clearWebViewCaches(completion: performLoad)
+        } else {
+            performLoad()
+        }
     }
 
     // MARK: 1-Click .dmg First-Launch Bootstrap (Zero Terminal Required)
@@ -1726,7 +1758,7 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
     }
 
     @objc private func menuReload() {
-        loadMiniURL()
+        loadMiniURL(clearCache: true)
     }
 
     @objc private func menuOpenUpdate() {
@@ -2010,7 +2042,7 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
             }
             UserDefaults.standard.set(normalized, forKey: Self.serverURLDefaultsKey)
             updateMenuLabels()
-            loadMiniURL()
+            loadMiniURL(clearCache: true)
             checkForClientUpdate()
         } else if response == .alertSecondButtonReturn {
             cliLaunchOverride = nil
@@ -2021,7 +2053,7 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
                 pendingPickedFolderPath = nil
             }
             updateMenuLabels()
-            loadMiniURL()
+            loadMiniURL(clearCache: true)
             checkForClientUpdate()
         }
     }
@@ -2108,7 +2140,7 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
                 }
             }
         case "reload":
-            loadMiniURL()
+            loadMiniURL(clearCache: true)
         default:
             break
         }
@@ -2298,7 +2330,7 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
         // Local action link from offline fallback view (zero inline JS)
         if url.scheme == "pq-mini-action" {
             if url.host == "reload" {
-                loadMiniURL()
+                loadMiniURL(clearCache: true)
             } else if url.host == "set-server" {
                 menuSetServerURL()
             }
@@ -2363,7 +2395,7 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
           <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';">
           <style>
             body { margin: 0; padding: 16px 12px; font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: transparent; color: #eceef2; font-size: 12.5px; line-height: 1.5; }
-            .card { padding: 14px; border-radius: 10px; background: rgba(18, 20, 24, 0.92); border: 1px solid rgba(255, 255, 255, 0.09); }
+            .card { padding: 14px; border-radius: 10px; background: rgba(11, 17, 32, 0.94); border: 1px solid rgba(93, 146, 220, 0.18); }
             h1 { margin: 0 0 6px; font-size: 13.5px; font-weight: 600; color: #f5f6f8; }
             p { margin: 0 0 10px; color: #9aa0ab; word-break: break-word; }
             code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #d4d8e0; background: rgba(255, 255, 255, 0.06); padding: 1px 4px; border-radius: 4px; }

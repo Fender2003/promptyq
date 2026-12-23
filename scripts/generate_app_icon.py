@@ -20,14 +20,14 @@ import zlib
 from pathlib import Path
 from typing import List, Tuple
 
-# Option 1 Q-Aperture palette (RGB)
-BG_TOP: Tuple[float, float, float] = (0x15, 0x1B, 0x26)        # #151B26
-BG_BOTTOM: Tuple[float, float, float] = (0x10, 0x14, 0x1C)     # #10141C
-BORDER_TOP: Tuple[float, float, float] = (0x3D, 0x4E, 0x66)    # subtle cool rim
-BORDER_BOT: Tuple[float, float, float] = (0x22, 0x2B, 0x3A)    # crisp graphite rim
-Q_FRAME_RGB: Tuple[float, float, float] = (0xE7, 0xEB, 0xF1)   # #E7EBF1
-CUT_RGB: Tuple[float, float, float] = (0x76, 0x96, 0xB8)       # #7696B8
-DOT_RGB: Tuple[float, float, float] = (0x62, 0xAA, 0x8E)       # #62AA8E
+# Midnight-Blue Q-Aperture palette (RGB)
+BG_TOP: Tuple[float, float, float] = (0x10, 0x1A, 0x30)        # #101A30
+BG_BOTTOM: Tuple[float, float, float] = (0x0A, 0x11, 0x20)     # #0A1120
+BORDER_TOP: Tuple[float, float, float] = (0x26, 0x3B, 0x5E)    # #263B5E subtle blue-slate rim
+BORDER_BOT: Tuple[float, float, float] = (0x1A, 0x2B, 0x47)    # deeper midnight-slate rim
+Q_FRAME_RGB: Tuple[float, float, float] = (0xEC, 0xF2, 0xFC)   # #ECF2FC crisp ice-white
+CUT_RGB: Tuple[float, float, float] = (0x5D, 0x92, 0xDC)       # #5D92DC refined muted cobalt blue
+DOT_RGB: Tuple[float, float, float] = (0x4E, 0xA8, 0x85)       # #4EA885 restrained sage green
 
 ICNS_CHUNKS: Tuple[Tuple[bytes, int], ...] = (
     (b"icp4", 16),
@@ -254,7 +254,7 @@ def render_q_aperture_png(size: int) -> bytes:
                     g_col = g_col * inv_ga + dg * glow_a
                     b_col = b_col * inv_ga + db * glow_a
 
-                # 2. Geometric Q rounded-square frame (#E7EBF1)
+                # 2. Geometric Q rounded-square frame (#ECF2FC)
                 abs_dx_q = -dx_q if dx_q < 0.0 else dx_q
                 qx_q = abs_dx_q - q_half + q_rad
                 mx_q = qx_q if qx_q > 0.0 else 0.0
@@ -280,7 +280,7 @@ def render_q_aperture_png(size: int) -> bytes:
                     g_col = g_col * inv_qa + qg * qa
                     b_col = b_col * inv_qa + qb * qa
 
-                # 3. 45° calibration cut (#7696B8)
+                # 3. 45° calibration cut (#5D92DC)
                 # Chamfered/crisp rounded-cap diagonal bar
                 if d_cut < aa:
                     ca = _clamp01(0.5 - d_cut / aa)
@@ -289,7 +289,7 @@ def render_q_aperture_png(size: int) -> bytes:
                     g_col = g_col * inv_ca + cg * ca
                     b_col = b_col * inv_ca + cb * ca
 
-                # 4. Subtle sage-green signal dot (#62AA8E)
+                # 4. Subtle sage-green signal dot (#4EA885)
                 d_dot = dist_dot - dot_r
                 if d_dot < aa:
                     da = _clamp01(0.5 - d_dot / aa)
