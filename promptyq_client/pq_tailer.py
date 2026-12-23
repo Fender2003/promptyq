@@ -450,6 +450,14 @@ class TailerOffsetDB:
             )
             return True
 
+    def clear_offsets(self) -> int:
+        """Delete all saved file_offsets and seen_message_usage rows while keeping meta intact."""
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM file_offsets")
+            deleted = int(cur.rowcount or 0)
+            conn.execute("DELETE FROM seen_message_usage")
+            return deleted
+
     def reset_project_offsets(
         self,
         project_id: str,

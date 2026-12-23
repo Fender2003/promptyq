@@ -399,7 +399,7 @@ except Exception:
 
   if [[ -f "${PROMPTYQ_HOME}/projects.json" ]]; then
     log_info "Syncing enabled repositories..."
-    "${PROMPTYQ_HOME}/bin/pq" tail --once --flush >/dev/null 2>&1 || true
+    "${PROMPTYQ_HOME}/bin/pq" tail --once --flush --max-age-days 7 >/dev/null 2>&1 || true
   fi
 
   local os_name

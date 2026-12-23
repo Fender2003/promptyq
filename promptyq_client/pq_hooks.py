@@ -19,6 +19,7 @@ import re
 import shutil
 import struct
 import sys
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -533,12 +534,87 @@ def make_shared_event_id(
     return make_deterministic_event_id(agent_norm, parts)
 
 
+def _has_explicit_env_token() -> bool:
+    return bool(
+        (os.environ.get("PROMPTYQ_ACCESS_TOKEN") or os.environ.get("PROMPTIQ_ACCESS_TOKEN") or "").strip()
+    )
+
+
+def _telemetry_opted_out(cfg: Dict[str, Any]) -> bool:
+    env_val = os.environ.get("PROMPTYQ_TELEMETRY")
+    if env_val is not None:
+        norm = env_val.strip().lower()
+        if norm in {"0", "false", "no", "off"}:
+            return True
+        if norm in {"1", "true", "yes", "on"}:
+            return False
+    return cfg.get("telemetry") is False
+
+
+def _refresh_anonymous_token_for_endpoint(endpoint: str, timeout: float = 4.0) -> Optional[str]:
+    """Mint and save a fresh anonymous device token for a non-loopback HTTPS endpoint after HTTP 401."""
+    if _has_explicit_env_token():
+        return None
+    try:
+        parsed = urlparse(endpoint)
+    except Exception:
+        return None
+    if parsed.scheme != "https" or not parsed.netloc or _is_loopback_url(endpoint):
+        return None
+
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    auth_url = f"{origin}/api/v3/auth/anonymous"
+
+    cfg = load_config()
+    device_id = str(cfg.get("device_id") or "").strip()
+    if not device_id:
+        device_id = uuid.uuid4().hex
+        cfg["device_id"] = device_id
+
+    headers: Dict[str, str] = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    if _telemetry_opted_out(cfg):
+        headers["DNT"] = "1"
+
+    payload = json.dumps({"device_id": device_id, "set_cookie": False}).encode("utf-8")
+    req = Request(auth_url, data=payload, headers=headers, method="POST")
+    try:
+        with urlopen(req, timeout=float(timeout)) as resp:
+            status = int(getattr(resp, "status", 200))
+            if status < 200 or status >= 300:
+                return None
+            raw = resp.read().decode("utf-8", errors="replace")
+            data = json.loads(raw) if raw.strip() else {}
+    except Exception as exc:
+        _logger().warning("anonymous token refresh failed for %s: %s", origin, exc)
+        return None
+
+    if not isinstance(data, dict):
+        return None
+    fresh_tok = str(data.get("token") or data.get("api_token") or "").strip()
+    if not fresh_tok:
+        return None
+
+    cfg["api_token"] = fresh_tok
+    cfg["token"] = fresh_tok
+    if data.get("user_id"):
+        cfg["user_id"] = str(data["user_id"])
+    try:
+        save_config(cfg)
+    except OSError as exc:
+        _logger().warning("failed to save refreshed anonymous token: %s", exc)
+    return fresh_tok
+
+
 def _http_post_batch(
     endpoint: str,
     body: bytes,
     timeout: float,
     *,
     token: Optional[str] = None,
+    allow_anon_refresh: bool = True,
 ) -> None:
     if not is_safe_endpoint(endpoint):
         raise URLError(
@@ -565,6 +641,23 @@ def _http_post_batch(
                 pass
             retry_headers = {k: v for k, v in headers.items() if k != "Authorization"}
             _send(retry_headers)
+        elif (
+            exc.code == 401
+            and not _is_loopback_url(endpoint)
+            and allow_anon_refresh
+            and not _has_explicit_env_token()
+        ):
+            fresh_tok = _refresh_anonymous_token_for_endpoint(endpoint, timeout=max(float(timeout), 4.0))
+            if fresh_tok:
+                try:
+                    exc.close()
+                except Exception:
+                    pass
+                retry_headers = dict(headers)
+                retry_headers["Authorization"] = f"Bearer {fresh_tok}"
+                _send(retry_headers)
+            else:
+                raise
         else:
             raise
 
@@ -581,6 +674,7 @@ def flush_spool(
 ) -> int:
     """Flush buffered events from ``spool`` to PromptyQ server; returns count flushed."""
     target = resolve_batch_endpoint(endpoint)
+    explicit_token = token is not None or _has_explicit_env_token()
     tok = token if token is not None else resolve_token()
     total = 0
     for _ in range(max(1, max_batches)):
@@ -591,7 +685,15 @@ def flush_spool(
         if sender is not None:
             sender(target, body, timeout)
         else:
-            _http_post_batch(target, body, timeout, token=tok)
+            _http_post_batch(
+                target,
+                body,
+                timeout,
+                token=tok,
+                allow_anon_refresh=not explicit_token,
+            )
+            if not explicit_token:
+                tok = resolve_token()
         spool.delete_events(r["id"] for r in rows)
         total += len(rows)
         if len(rows) < batch_size:
