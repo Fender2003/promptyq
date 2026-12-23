@@ -13,12 +13,15 @@ import os
 import platform
 import re
 import secrets
+import select
+import shutil
 import stat
 import subprocess
 import sys
 import time
 import uuid
 import webbrowser
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.error import HTTPError, URLError
@@ -114,6 +117,53 @@ class _Style:
 
     def cyan(self, text: str) -> str:
         return self._wrap("36", text)
+
+    def blue(self, text: str) -> str:
+        return self._wrap("94", text)
+
+    def sage(self, text: str) -> str:
+        return self._wrap("32", text)
+
+    def rose(self, text: str) -> str:
+        return self._wrap("31", text)
+
+
+STATUSLINE_MODES: Tuple[str, ...] = ("off", "lite", "compact", "full")
+DEFAULT_STATUSLINE_MODE = "compact"
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def _visible_len(text: str) -> int:
+    """Return printable column width of ``text`` ignoring ANSI SGR escape sequences."""
+    return len(_ANSI_ESCAPE_RE.sub("", text))
+
+
+def _config_path_for_home(home_dir: Optional[Path] = None) -> Optional[Path]:
+    if home_dir is None:
+        return None
+    base = Path(home_dir).expanduser()
+    if base.name == ".promptyq":
+        return base / "config.json"
+    return base / ".promptyq" / "config.json"
+
+
+def get_saved_statusline_mode(home_dir: Optional[Path] = None) -> str:
+    cfg = load_config(path=_config_path_for_home(home_dir))
+    raw = str(cfg.get("statusline_mode") or "").strip().lower()
+    if raw in STATUSLINE_MODES:
+        return raw
+    return DEFAULT_STATUSLINE_MODE
+
+
+def set_saved_statusline_mode(mode: str, home_dir: Optional[Path] = None) -> Tuple[str, Path]:
+    norm = str(mode or "").strip().lower()
+    if norm not in STATUSLINE_MODES:
+        raise ValueError(f"unsupported bar mode '{mode}' (choose from: {', '.join(STATUSLINE_MODES)})")
+    cfg_file = _config_path_for_home(home_dir)
+    cfg = load_config(path=cfg_file)
+    cfg["statusline_mode"] = norm
+    saved = save_config(cfg, path=cfg_file)
+    return norm, saved
 
 
 def _make_style() -> _Style:
@@ -1189,42 +1239,7 @@ def _cmd_status(args: argparse.Namespace, st: _Style) -> int:
     return 0
 
 
-def _format_statusline_from_cache(
-    proj_name: str,
-    cached: Dict[str, Any],
-    *,
-    detail: bool = False,
-    ascii_only: bool = False,
-) -> str:
-    name = _strip_control_chars(cached.get("project_name")) or proj_name
-    craft = _opt_score_int(cached.get("overall_score"))
-    eff = _opt_score_int(cached.get("efficiency_score"))
-    cache_pct = _opt_score_int(cached.get("kv_cache_hit_pct"))
-    turns = _opt_score_float(cached.get("turns_to_green"))
-    status = str(cached.get("thread_status") or "").strip().lower()
-
-    craft_txt = str(craft) if craft is not None else "--"
-    eff_txt = str(eff) if eff is not None else "--"
-    cache_txt = f"{cache_pct}%" if cache_pct is not None else "--%"
-
-    if status == "polluted":
-        health = "[!] polluted (/compact)" if ascii_only else "⚠ polluted (/compact)"
-    elif status == "drifting":
-        health = "[!] drifting" if ascii_only else "⚠ drifting"
-    else:
-        health = "ok clean" if ascii_only else "✓ clean"
-
-    turns_suffix = ""
-    if turns is not None:
-        t_str = f"{turns:.1f}".rstrip("0").rstrip(".")
-        turns_suffix = f" · {t_str}t"
-
-    if not detail:
-        line = f"PQ {name} · Craft {craft_txt} · Eff {eff_txt} · Cache {cache_txt} · {health}{turns_suffix}"
-        return _ascii_safe_text(line) if ascii_only else line
-
-    line1 = f"PQ {name} · Craft {craft_txt}/100 · Eff {eff_txt}/100 · Cache {cache_txt} · {health}{turns_suffix}"
-
+def _extract_habit_scores(cached: Dict[str, Any]) -> Dict[str, str]:
     habit_scores: Dict[str, str] = {
         "clarity": "--",
         "plan": "--",
@@ -1237,7 +1252,7 @@ def _format_statusline_from_cache(
         for item in raw_cats:
             if not isinstance(item, dict):
                 continue
-            label_low = str(item.get("label") or "").strip().lower()
+            label_low = str(item.get("label") or item.get("key") or "").strip().lower()
             sc = _opt_score_int(item.get("score"))
             if sc is None:
                 continue
@@ -1251,48 +1266,166 @@ def _format_statusline_from_cache(
                 habit_scores["sec"] = str(sc)
             elif "context" in label_low or "token" in label_low:
                 habit_scores["context"] = str(sc)
+    return habit_scores
 
+
+def _format_statusline_from_cache(
+    proj_name: str,
+    cached: Dict[str, Any],
+    *,
+    detail: bool = False,
+    mode: Optional[str] = None,
+    ascii_only: bool = False,
+    color: bool = False,
+) -> str:
+    effective_mode = (mode or ("full" if detail else DEFAULT_STATUSLINE_MODE)).strip().lower()
+    if effective_mode == "off":
+        return ""
+    if effective_mode not in STATUSLINE_MODES:
+        effective_mode = DEFAULT_STATUSLINE_MODE
+
+    st = _Style(color=color)
+    name = _strip_control_chars(cached.get("project_name")) or _strip_control_chars(proj_name) or "project"
+    craft = _opt_score_int(cached.get("overall_score"))
+    eff = _opt_score_int(cached.get("efficiency_score"))
+    cache_pct = _opt_score_int(cached.get("kv_cache_hit_pct"))
+    turns = _opt_score_float(cached.get("turns_to_green"))
+    status = str(cached.get("thread_status") or "").strip().lower()
+
+    craft_txt = str(craft) if craft is not None else "--"
+    eff_txt = str(eff) if eff is not None else "--"
+    cache_txt = f"{cache_pct}%" if cache_pct is not None else "--%"
+
+    def _paint_score(val: Optional[int], txt: str) -> str:
+        if val is None:
+            return st.dim(txt)
+        if val >= 80:
+            return st.sage(txt)
+        if val >= 65:
+            return st.blue(txt)
+        return st.rose(txt) if val < 50 else st.yellow(txt)
+
+    if status == "polluted":
+        health_plain = "[!] polluted (/compact)" if ascii_only else "⚠ polluted (/compact)"
+        health_lite_plain = "[!] /compact" if ascii_only else "⚠ /compact"
+        health_styled = st.rose(health_plain)
+        health_lite_styled = st.rose(health_lite_plain)
+    elif status == "drifting":
+        health_plain = "[!] drifting" if ascii_only else "⚠ drifting"
+        health_lite_plain = "[!] drift" if ascii_only else "⚠ drift"
+        health_styled = st.yellow(health_plain)
+        health_lite_styled = st.yellow(health_lite_plain)
+    else:
+        health_plain = "ok clean" if ascii_only else "✓ clean"
+        health_lite_plain = "ok" if ascii_only else "✓"
+        health_styled = st.sage(health_plain)
+        health_lite_styled = st.sage(health_lite_plain)
+
+    dot = " - " if ascii_only else " · "
+    pipe = " | " if ascii_only else " │ "
+
+    if effective_mode == "lite":
+        line = (
+            f"{st.blue('PQ')} {_paint_score(craft, craft_txt)}"
+            f"{dot}Eff {_paint_score(eff, eff_txt)}"
+            f"{dot}{health_lite_styled}"
+        )
+        return _ascii_safe_text(line) if ascii_only else line
+
+    turns_suffix = ""
+    if turns is not None:
+        t_str = f"{turns:.1f}".rstrip("0").rstrip(".")
+        turns_suffix = f"{dot}{st.dim(f'{t_str}t')}"
+
+    if effective_mode == "compact":
+        line = (
+            f"{st.blue('PQ')} {st.bold(name)}"
+            f"{dot}Craft {_paint_score(craft, craft_txt)}"
+            f"{dot}Eff {_paint_score(eff, eff_txt)}"
+            f"{dot}Cache {cache_txt}"
+            f"{dot}{health_styled}"
+            f"{turns_suffix}"
+        )
+        return _ascii_safe_text(line) if ascii_only else line
+
+    # full (PonyTail Detail Mode — 2-line structured strip)
+    habit_scores = _extract_habit_scores(cached)
     mastery = cached.get("mastery") if isinstance(cached.get("mastery"), dict) else {}
     solo = _opt_score_int(mastery.get("indep_pct"))
     solo_txt = f"{solo}%" if solo is not None else "--%"
 
+    line1 = (
+        f"{st.blue('PQ')} {st.bold(name)}"
+        f"{pipe}Craft {_paint_score(craft, f'{craft_txt}/100')}"
+        f"{pipe}Eff {_paint_score(eff, f'{eff_txt}/100')} (Cache {cache_txt})"
+        f"{pipe}{health_styled}"
+    )
+
+    green_suffix = ""
+    if turns is not None:
+        green_suffix = f"{dot}{turns:.1f}t green"
+
     line2 = (
-        f"Habits: Clarity {habit_scores['clarity']} · Plan {habit_scores['plan']} · "
-        f"Test {habit_scores['test']} · Sec {habit_scores['sec']} · "
-        f"Context {habit_scores['context']} | Solo {solo_txt}"
+        f"{st.dim('Habits     ')}"
+        f"{pipe}Clarity {habit_scores['clarity']}"
+        f"{dot}Plan {habit_scores['plan']}"
+        f"{dot}Test {habit_scores['test']}"
+        f"{dot}Sec {habit_scores['sec']}"
+        f"{dot}Context {habit_scores['context']}"
+        f"{pipe}Solo {solo_txt}{green_suffix}"
     )
     rendered = f"{line1}\n{line2}"
     return _ascii_safe_text(rendered) if ascii_only else rendered
 
 
-def _cmd_statusline(args: argparse.Namespace, _st: _Style) -> int:
-    cwd = str(Path(args.project_dir or os.getcwd()).expanduser().resolve())
-    home_dir = Path(args.home_dir).expanduser() if getattr(args, "home_dir", None) else None
+def _render_statusline_text(
+    *,
+    project_dir: Optional[str] = None,
+    home_dir: Optional[Path] = None,
+    mode: Optional[str] = None,
+    detail: bool = False,
+    color: bool = False,
+    ascii_only: Optional[bool] = None,
+    spawn_refresh: bool = True,
+) -> str:
+    effective_mode: str
+    if mode is not None:
+        effective_mode = mode.strip().lower()
+    elif detail:
+        effective_mode = "full"
+    else:
+        effective_mode = get_saved_statusline_mode(home_dir=home_dir)
+
+    if effective_mode == "off":
+        return ""
+    if effective_mode not in STATUSLINE_MODES:
+        effective_mode = DEFAULT_STATUSLINE_MODE
+
+    use_ascii = _use_ascii_symbols() if ascii_only is None else bool(ascii_only)
+    st = _Style(color=color)
+    cwd = str(Path(project_dir or os.getcwd()).expanduser().resolve())
     proj = resolve_project_fast(cwd, home_dir=home_dir)
-    ascii_only = _use_ascii_symbols()
     safe_name = _strip_control_chars(proj.get("name")) or _strip_control_chars(proj.get("id")) or "project"
     enabled = is_project_enabled(proj["id"], cwd=cwd, home_dir=home_dir)
     if not enabled:
-        paused_line = f"PQ {safe_name} [paused]"
-        print(_ascii_safe_text(paused_line) if ascii_only else paused_line)
-        return 0
+        paused_line = f"{st.blue('PQ')} {safe_name} [paused]" if effective_mode != "lite" else f"{st.blue('PQ')} paused"
+        return _ascii_safe_text(paused_line) if use_ascii else paused_line
 
     cached = _load_score_cache(proj["id"], home_dir=home_dir)
-    _spawn_background_score_refresh(proj["id"], home_dir=home_dir)
+    if spawn_refresh:
+        _spawn_background_score_refresh(proj["id"], home_dir=home_dir)
 
     has_scores = isinstance(cached, dict) and any(
         cached.get(k) is not None for k in ("overall_score", "efficiency_score", "kv_cache_hit_pct")
     )
     if has_scores and cached is not None:
-        print(
-            _format_statusline_from_cache(
-                safe_name,
-                cached,
-                detail=bool(getattr(args, "detail", False)),
-                ascii_only=ascii_only,
-            )
+        return _format_statusline_from_cache(
+            safe_name,
+            cached,
+            mode=effective_mode,
+            ascii_only=use_ascii,
+            color=color,
         )
-        return 0
 
     spool = (
         SpoolDB(
@@ -1306,14 +1439,100 @@ def _cmd_statusline(args: argparse.Namespace, _st: _Style) -> int:
     summary = spool.recent_project_summary(proj["id"], days=1)
     saved = int(summary.get("tokens_saved_total") or 0)
     pending = int(summary.get("pending_events") or 0)
-    if saved > 0:
+    dot = " - " if use_ascii else " · "
+    if effective_mode == "lite":
+        if saved > 0:
+            saved_str = f"{saved // 1000}k" if saved >= 1000 else str(saved)
+            line = f"{st.blue('PQ')}{dot}saved:{saved_str}"
+        else:
+            line = f"{st.blue('PQ')}{dot}ready"
+    elif saved > 0:
         saved_str = f"{saved // 1000}k" if saved >= 1000 else str(saved)
-        line = f"PQ {safe_name} · saved:{saved_str}" + (f" · spool:{pending}" if pending > 0 else "")
+        line = f"{st.blue('PQ')} {safe_name}{dot}saved:{saved_str}" + (f"{dot}spool:{pending}" if pending > 0 else "")
     elif pending > 0:
-        line = f"PQ {safe_name} · ready (0 prompts) · spool:{pending}"
+        line = f"{st.blue('PQ')} {safe_name}{dot}ready (0 prompts){dot}spool:{pending}"
     else:
-        line = f"PQ {safe_name} · ready (0 prompts)"
-    print(_ascii_safe_text(line) if ascii_only else line)
+        line = f"{st.blue('PQ')} {safe_name}{dot}ready (0 prompts)"
+    return _ascii_safe_text(line) if use_ascii else line
+
+
+def _cmd_statusline(args: argparse.Namespace, _st: _Style) -> int:
+    home_dir = Path(args.home_dir).expanduser() if getattr(args, "home_dir", None) else None
+    use_color = (
+        (not bool(getattr(args, "plain", False)))
+        and (not bool(os.environ.get("NO_COLOR")))
+        and (bool(getattr(args, "ansi", False)) or sys.stdout.isatty())
+    )
+    rendered = _render_statusline_text(
+        project_dir=getattr(args, "project_dir", None),
+        home_dir=home_dir,
+        mode=getattr(args, "mode", None),
+        detail=bool(getattr(args, "detail", False)),
+        color=use_color,
+        spawn_refresh=True,
+    )
+    if rendered:
+        print(rendered)
+    return 0
+
+
+def _cmd_bar(args: argparse.Namespace, st: _Style) -> int:
+    home_dir = Path(args.home_dir).expanduser() if getattr(args, "home_dir", None) else None
+    project_dir = getattr(args, "project_dir", None)
+    requested = getattr(args, "bar_mode", None)
+    cfg_file = _config_path_for_home(home_dir) or config_path()
+    prev_mode = get_saved_statusline_mode(home_dir=home_dir)
+
+    if requested is not None:
+        try:
+            mode, saved_path = set_saved_statusline_mode(requested, home_dir=home_dir)
+        except ValueError as exc:
+            print(st.red(f"error: {exc}"), file=sys.stderr)
+            return 2
+        action = "set"
+        cfg_file = saved_path
+    else:
+        mode = prev_mode
+        action = "show"
+
+    preview = _render_statusline_text(
+        project_dir=project_dir,
+        home_dir=home_dir,
+        mode=mode,
+        color=False,
+        spawn_refresh=False,
+    )
+    styled_preview = _render_statusline_text(
+        project_dir=project_dir,
+        home_dir=home_dir,
+        mode=mode,
+        color=st.color,
+        spawn_refresh=False,
+    )
+
+    payload = {
+        "action": action,
+        "mode": mode,
+        "previous_mode": prev_mode,
+        "valid_modes": list(STATUSLINE_MODES),
+        "config_path": str(cfg_file),
+        "preview": preview,
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0
+
+    if action == "set":
+        print(f"{st.green('✓')} Status bar mode set to {st.bold(mode)} ({cfg_file})")
+    else:
+        print(f"{st.bold(st.cyan('PromptyQ Live Bar'))}  mode: {st.bold(mode)}  {st.dim('(off | lite | compact | full)')}")
+
+    if mode == "off":
+        print(st.dim("  Preview: (hidden — `pq statusline` outputs nothing while mode is off)"))
+    else:
+        print(st.dim("  Preview:"))
+        for line in styled_preview.splitlines():
+            print(f"    {line}")
     return 0
 
 
@@ -1478,6 +1697,17 @@ def _ascii_safe_text(text: str) -> str:
         .replace("\u2013", "-")
         .replace("\u2192", "->")
         .replace("\u00b7", "-")
+        .replace("\u2502", "|")
+        .replace("\u2500", "-")
+        .replace("\u256d", "+")
+        .replace("\u256e", "+")
+        .replace("\u2570", "+")
+        .replace("\u256f", "+")
+        .replace("\u251c", "+")
+        .replace("\u2524", "+")
+        .replace("\u2713", "ok")
+        .replace("\u26a0", "[!]")
+        .replace("\u25cf", "*")
         .replace("\u2018", "'")
         .replace("\u2019", "'")
         .replace("\u201c", '"')
@@ -1713,6 +1943,737 @@ def _cmd_score(args: argparse.Namespace, st: _Style) -> int:
         return 0
 
     print(_format_score_report(data, st, ascii_only=_use_ascii_symbols()))
+    return 0
+
+
+# --------------------------------------------------------------------------------------
+# PonyTail Interactive Split-Pane HUD (`pq watch`) & tmux Integration (`pq tmux`)
+# --------------------------------------------------------------------------------------
+
+_WATCH_MODES: Tuple[str, ...] = ("lite", "compact", "full")
+_TMUX_MARKER_BEGIN = "# >>> promptyq-tmux >>>"
+_TMUX_MARKER_END = "# <<< promptyq-tmux <<<"
+_TMUX_SNIPPET = (
+    "# PromptyQ live status bar (Claude Code, Codex CLI, Gemini CLI)\n"
+    "set -g status-interval 5\n"
+    "set -g status-right-length 100\n"
+    "set -g status-right '#(pq statusline --plain)'"
+)
+
+
+def _copy_to_clipboard(text: str) -> Tuple[bool, str]:
+    """Best-effort cross-platform OS clipboard copy using stdlib subprocess; never raises."""
+    candidates: List[List[str]] = []
+    if sys.platform == "darwin":
+        candidates.append(["pbcopy"])
+    elif os.name == "nt":
+        candidates.append(["clip"])
+    else:
+        for cmd in (["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]):
+            if shutil.which(cmd[0]):
+                candidates.append(cmd)
+
+    encoded = text.encode("utf-8")
+    for cmd in candidates:
+        if os.name != "nt" and not shutil.which(cmd[0]):
+            continue
+        try:
+            proc = subprocess.run(
+                cmd,
+                input=encoded,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+                check=False,
+            )
+            if proc.returncode == 0:
+                return True, f"Copied '{text}' to clipboard"
+        except Exception:
+            continue
+    return False, f"Clipboard unavailable — type {text} directly"
+
+
+def _read_key_nonblocking(timeout_s: float) -> Optional[str]:
+    """Read a single keypress without blocking beyond ``timeout_s`` (POSIX + Windows)."""
+    deadline = time.monotonic() + max(0.0, float(timeout_s))
+    if os.name == "nt":
+        try:
+            import msvcrt  # type: ignore[import-not-found]
+        except Exception:
+            time.sleep(max(0.0, float(timeout_s)))
+            return None
+        while True:
+            if msvcrt.kbhit():
+                ch = msvcrt.getwch()
+                if ch in ("\x00", "\xe0") and msvcrt.kbhit():
+                    _ = msvcrt.getwch()
+                    return None
+                return ch
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            time.sleep(min(0.05, remaining))
+
+    try:
+        fd = sys.stdin.fileno()
+        ready, _, _ = select.select([fd], [], [], max(0.0, float(timeout_s)))
+        if not ready:
+            return None
+        raw = os.read(fd, 1)
+        if not raw:
+            return None
+        return raw.decode("utf-8", errors="ignore")
+    except (OSError, ValueError, InterruptedError):
+        return None
+
+
+def _cache_to_mini_payload(
+    cached: Dict[str, Any],
+    *,
+    project_id: str,
+    project_name: str,
+) -> Dict[str, Any]:
+    """Convert compact local score cache into a mini-like payload for offline `pq watch` rendering."""
+    cats_out: List[Dict[str, Any]] = []
+    raw_cats = cached.get("categories")
+    if isinstance(raw_cats, list):
+        for item in raw_cats:
+            if not isinstance(item, dict):
+                continue
+            label = _strip_control_chars(item.get("label"))
+            low = label.lower()
+            key = ""
+            if "clarity" in low:
+                key = "prompt_clarity"
+            elif "plan" in low or "scope" in low:
+                key = "plan_scope"
+            elif "test" in low or "debug" in low:
+                key = "testing_debug"
+            elif "sec" in low or "quality" in low:
+                key = "security_quality"
+            elif "context" in low or "token" in low:
+                key = "token_context"
+            cats_out.append({"key": key, "label": label, "score": item.get("score")})
+
+    status = str(cached.get("thread_status") or "").strip().lower()
+    return {
+        "project": {
+            "id": project_id,
+            "name": _strip_control_chars(cached.get("project_name")) or project_name,
+            "agent": "local cache",
+        },
+        "coach_view": {
+            "overall_score": cached.get("overall_score"),
+            "efficiency_score": cached.get("efficiency_score"),
+            "kv_cache_hit_pct": cached.get("kv_cache_hit_pct"),
+            "waste_pct": cached.get("waste_pct"),
+            "categories": cats_out,
+            "thread_health": {
+                "status": status or "clean",
+                "context_polluted": status == "polluted",
+                "avg_turns_to_green": cached.get("turns_to_green"),
+            },
+        },
+        "mastery": cached.get("mastery") if isinstance(cached.get("mastery"), dict) else {},
+        "active_domains": [],
+    }
+
+
+def _fetch_watch_snapshot(
+    *,
+    project_id: str,
+    project_name: str,
+    server_url: Optional[str],
+    home_dir: Optional[Path],
+    days: int = 7,
+    timeout: float = 3.0,
+) -> Tuple[Dict[str, Any], str, Optional[str]]:
+    """Fetch live score payload for `pq watch`, falling back seamlessly to local cache."""
+    cfg_file = _config_path_for_home(home_dir)
+    cfg = load_config(path=cfg_file)
+    srv = (server_url or "").strip().rstrip("/") if server_url else _configured_server_url(cfg)
+    err_note: Optional[str] = None
+
+    if srv and is_safe_endpoint(srv):
+        token = resolve_token(cfg)
+        params: Dict[str, Any] = {"days": max(1, min(90, int(days)))}
+        if project_id:
+            params["project_id"] = project_id
+        url = f"{srv}/api/v3/me/mini?{urlencode(params)}"
+        status, data, err = _http_get_json(url, timeout=timeout, token=token or None)
+        if err is None and (200 <= status < 300) and isinstance(data, dict):
+            cache_pid = project_id
+            if not cache_pid and isinstance(data.get("project"), dict):
+                cache_pid = str(data["project"].get("id") or "").strip()
+            if cache_pid:
+                try:
+                    _save_score_cache(cache_pid, data, home_dir=home_dir)
+                except Exception:
+                    pass
+            return data, "live", None
+        err_note = err or f"HTTP {status}"
+    elif srv:
+        err_note = f"insecure URL '{srv}'"
+
+    cached = _load_score_cache(project_id, home_dir=home_dir) if project_id else None
+    if isinstance(cached, dict):
+        return _cache_to_mini_payload(cached, project_id=project_id, project_name=project_name), "cache", err_note
+
+    empty_payload: Dict[str, Any] = {
+        "project": {"id": project_id, "name": project_name or "No active project", "agent": "waiting"},
+        "coach_view": {"categories": [], "thread_health": {"status": "clean"}},
+        "mastery": {},
+        "active_domains": [],
+    }
+    return empty_payload, "empty", err_note
+
+
+def _clip_visible(text: str, max_width: int) -> str:
+    """Clip plain or ANSI-colored text to ``max_width`` visible columns cleanly."""
+    if max_width <= 0:
+        return ""
+    if _visible_len(text) <= max_width:
+        return text
+    out: List[str] = []
+    vis = 0
+    i = 0
+    n = len(text)
+    has_ansi = False
+    while i < n and vis < max_width:
+        if text[i] == "\x1b":
+            m = _ANSI_ESCAPE_RE.match(text, i)
+            if m:
+                out.append(m.group(0))
+                has_ansi = True
+                i = m.end()
+                continue
+        out.append(text[i])
+        vis += 1
+        i += 1
+    result = "".join(out)
+    if has_ansi and not result.endswith("\033[0m"):
+        result += "\033[0m"
+    return result
+
+
+def _render_watch_frame(
+    data: Dict[str, Any],
+    *,
+    mode: str = "compact",
+    width: int = 84,
+    color: bool = True,
+    ascii_only: bool = False,
+    toast: str = "",
+    source: str = "live",
+    updated_label: str = "",
+) -> str:
+    """Render a sleek PonyTail-style Nordic-blue ANSI box for `pq watch`."""
+    norm_mode = mode if mode in _WATCH_MODES else "compact"
+    box_w = max(56, min(int(width or 84), 108))
+    inner_w = box_w - 4  # "│ " + content + " │"
+    st = _Style(color=color)
+
+    tl, tr, bl, br = ("+", "+", "+", "+") if ascii_only else ("╭", "╮", "╰", "╯")
+    hl, vl = ("-", "|") if ascii_only else ("─", "│")
+    ml, mr = ("+", "+") if ascii_only else ("├", "┤")
+    dot = " - " if ascii_only else " · "
+    pipe = " | " if ascii_only else " │ "
+    live_dot = "*" if ascii_only else "●"
+
+    def _border(txt: str) -> str:
+        return st.blue(txt)
+
+    def _box_line(content: str) -> str:
+        clipped = _clip_visible(content, inner_w)
+        pad = max(0, inner_w - _visible_len(clipped))
+        return f"{_border(vl)} {clipped}{' ' * pad} {_border(vl)}"
+
+    def _rule_line(title: str = "", left_corner: str = ml, right_corner: str = mr) -> str:
+        if not title:
+            return _border(f"{left_corner}{hl * (box_w - 2)}{right_corner}")
+        title_clipped = _clip_visible(title, max(10, box_w - 6))
+        t_len = _visible_len(title_clipped)
+        rem = max(0, (box_w - 2) - t_len - 3)
+        return f"{_border(left_corner + hl)} {title_clipped} {_border((hl * rem) + right_corner)}"
+
+    proj_obj = data.get("project") if isinstance(data.get("project"), dict) else {}
+    proj_name = _strip_control_chars(proj_obj.get("name")) or _strip_control_chars(proj_obj.get("id")) or "project"
+    coach = data.get("coach_view") if isinstance(data.get("coach_view"), dict) else {}
+    tokens_obj = data.get("tokens") if isinstance(data.get("tokens"), dict) else {}
+    mastery = data.get("mastery") if isinstance(data.get("mastery"), dict) else {}
+    domains = data.get("active_domains") if isinstance(data.get("active_domains"), list) else []
+    th = coach.get("thread_health") if isinstance(coach.get("thread_health"), dict) else {}
+
+    craft = _opt_score_int(coach.get("overall_score"))
+    eff = _opt_score_int(coach.get("efficiency_score"))
+    waste = _opt_score_int(coach.get("waste_pct"))
+    raw_cache = coach.get("kv_cache_hit_pct")
+    if raw_cache is None:
+        raw_cache = tokens_obj.get("kv_cache_hit_pct")
+    cache_pct = _opt_score_int(raw_cache)
+    raw_delta = coach.get("overall_delta")
+    delta_txt = ""
+    if isinstance(raw_delta, (int, float)) and not isinstance(raw_delta, bool) and int(round(raw_delta)) != 0:
+        d_int = int(round(raw_delta))
+        delta_txt = f" ({'+' if d_int > 0 else ''}{d_int})"
+
+    th_status = str(th.get("status") or "").strip().lower()
+    is_polluted = th_status == "polluted" or bool(th.get("context_polluted"))
+    is_drifting = (not is_polluted) and th_status == "drifting"
+
+    def _paint(val: Optional[int], txt: str) -> str:
+        if val is None:
+            return st.dim(txt)
+        if val >= 80:
+            return st.sage(txt)
+        if val >= 65:
+            return st.blue(txt)
+        return st.rose(txt) if val < 50 else st.yellow(txt)
+
+    if is_polluted:
+        health_badge = st.rose("[!] polluted (/compact)" if ascii_only else "⚠ polluted (/compact)")
+    elif is_drifting:
+        health_badge = st.yellow("[!] drifting" if ascii_only else "⚠ drifting")
+    else:
+        health_badge = st.sage("ok clean" if ascii_only else "✓ clean")
+
+    def _pill(key_num: str, label: str) -> str:
+        txt = f"[{key_num}] {label}"
+        return st.bold(st.blue(txt)) if norm_mode == label else st.dim(txt)
+
+    pills = f"{_pill('1', 'lite')}  {_pill('2', 'compact')}  {_pill('3', 'full')}"
+    actions = st.dim("[r] refresh  [c] copy /compact  [q] quit")
+
+    src_badge = (
+        st.sage(f"{live_dot} live")
+        if source == "live"
+        else (st.yellow(f"{live_dot} cached") if source == "cache" else st.dim(f"{live_dot} waiting"))
+    )
+    ts_part = f"  {st.dim(updated_label)}" if updated_label else ""
+    header_title = f"{st.bold(st.blue('PromptyQ'))}{dot}{st.bold(proj_name)}  {src_badge}{ts_part}"
+
+    lines: List[str] = [
+        _rule_line(header_title, left_corner=tl, right_corner=tr),
+        _box_line(f"{pills}  {pipe.strip()}  {actions}"),
+    ]
+
+    if is_polluted:
+        alert_txt = _strip_control_chars(th.get("alert")) or "Context polluted — compact or start fresh."
+        warn_sym = "[!]" if ascii_only else "⚠"
+        lines.append(_rule_line())
+        lines.append(_box_line(st.rose(f"{warn_sym} CONTEXT POLLUTED: {alert_txt} (press [c] for /compact)")))
+
+    lines.append(_rule_line())
+
+    craft_txt = f"{craft}/100{delta_txt}" if craft is not None else "--/100"
+    eff_txt = f"{eff}/100" if eff is not None else "--/100"
+    cache_txt = f"{cache_pct}%" if cache_pct is not None else "--%"
+    waste_txt = f"{waste}%" if waste is not None else "--%"
+
+    def _pct_str(val: Any) -> str:
+        n = _opt_score_int(val)
+        return f"{n}%" if n is not None else "--"
+
+    assisted_txt = _pct_str(mastery.get("assisted_pct"))
+    solo_txt = _pct_str(mastery.get("indep_pct"))
+    surv_txt = _pct_str(mastery.get("survival_14d_pct"))
+    t2g_val = _opt_score_float(th.get("avg_turns_to_green"))
+    t2g_txt = f"{t2g_val:.1f}t" if t2g_val is not None else "--"
+
+    if norm_mode == "lite":
+        lines.append(
+            _box_line(
+                f"Craft {_paint(craft, craft_txt)}"
+                f"{pipe}Eff {_paint(eff, eff_txt)} (Cache {cache_txt}, Waste {waste_txt})"
+                f"{pipe}Solo {st.bold(solo_txt)}"
+                f"{pipe}{health_badge}"
+            )
+        )
+    elif norm_mode == "compact":
+        lines.append(
+            _box_line(
+                f"Craft {_paint(craft, craft_txt)}"
+                f"{pipe}Eff {_paint(eff, eff_txt)} (Waste {waste_txt}{dot}Cache {cache_txt})"
+                f"{pipe}{health_badge}"
+            )
+        )
+        hs = _extract_habit_scores({"categories": coach.get("categories") or []})
+        lines.append(
+            _box_line(
+                f"{st.dim('Habits ')} "
+                f"Clarity {hs['clarity']}{dot}Plan {hs['plan']}{dot}"
+                f"Test {hs['test']}{dot}Sec {hs['sec']}{dot}Context {hs['context']}"
+            )
+        )
+        lines.append(
+            _box_line(
+                f"{st.dim('Mastery')} "
+                f"Assisted {st.bold(assisted_txt)}{dot}Solo {st.bold(solo_txt)}{dot}"
+                f"14d Surv {st.bold(surv_txt)}{dot}{st.bold(t2g_txt)} green"
+            )
+        )
+        dom_names: List[str] = []
+        for d in domains[:5]:
+            if isinstance(d, dict):
+                dn = _strip_control_chars(d.get("name")) or _strip_control_chars(d.get("pack_id"))
+                if dn:
+                    gaps = int(d.get("gap_count") or 0)
+                    dom_names.append(f"{dn} ({gaps}g)" if gaps > 0 else dn)
+        if dom_names:
+            lines.append(_box_line(f"{st.dim('Domains')} {', '.join(dom_names)}"))
+    else:
+        # full mode
+        tokens_saved = int(coach.get("tokens_saved") or tokens_obj.get("pq_run_tokens_saved") or 0)
+        saved_part = f"{dot}Saved {_fmt_compact_tokens(tokens_saved)}" if tokens_saved > 0 else ""
+        lines.append(
+            _box_line(
+                f"Craft {_paint(craft, craft_txt)}"
+                f"{pipe}Eff {_paint(eff, eff_txt)} (Waste {waste_txt}{dot}Cache {cache_txt}{saved_part})"
+                f"{pipe}{health_badge}"
+            )
+        )
+        lines.append(_rule_line())
+
+        default_habits = [
+            ("prompt_clarity", "Prompt Clarity"),
+            ("plan_scope", "Plan & Scope"),
+            ("testing_debug", "Testing & Debug"),
+            ("security_quality", "Security & Quality"),
+            ("token_context", "Token & Context"),
+        ]
+        cat_by_key: Dict[str, Dict[str, Any]] = {}
+        raw_cats = coach.get("categories")
+        if isinstance(raw_cats, list):
+            for item in raw_cats:
+                if isinstance(item, dict) and item.get("key"):
+                    cat_by_key[str(item["key"])] = item
+
+        lines.append(_box_line(st.bold("5 Core Habits")))
+        for key, fallback_label in default_habits:
+            cat = cat_by_key.get(key) or {}
+            label = _strip_control_chars(cat.get("label")) or fallback_label
+            sc = _opt_score_int(cat.get("score"))
+            bar = _fmt_score_bar(sc, width=10, ascii_only=ascii_only)
+            sc_txt = f"{sc:>3d}/100" if sc is not None else " --/100"
+            lines.append(_box_line(f"  {label:<18s} {_paint(sc, bar)}  {_paint(sc, sc_txt)}"))
+
+        lines.append(_rule_line())
+        lines.append(
+            _box_line(
+                f"{st.bold('Project Mastery')}{pipe}"
+                f"AI-Assisted {st.bold(assisted_txt)}{dot}Verified Solo {st.bold(solo_txt)}"
+            )
+        )
+        lines.append(
+            _box_line(
+                f"{' ' * 15}{pipe}"
+                f"14d Survival {st.bold(surv_txt)}{dot}Turns to Green {st.bold(t2g_txt)}"
+            )
+        )
+
+        dom_labels: List[str] = []
+        for d in domains[:6]:
+            if isinstance(d, dict):
+                dn = _strip_control_chars(d.get("name")) or _strip_control_chars(d.get("pack_id"))
+                if dn:
+                    gaps = int(d.get("gap_count") or 0)
+                    dom_labels.append(f"{dn} ({gaps} gap{'s' if gaps != 1 else ''})" if gaps > 0 else dn)
+        lines.append(_box_line(f"{st.dim('Active Domains:')} {', '.join(dom_labels) if dom_labels else 'none yet'}"))
+
+        next_focus = coach.get("next_focus") if isinstance(coach.get("next_focus"), dict) else {}
+        focus_txt = _strip_control_chars(next_focus.get("text"))
+        if focus_txt:
+            arrow = "->" if ascii_only else "→"
+            lines.append(_box_line(f"{st.blue(arrow)} Next Focus: {focus_txt}"))
+
+    if toast:
+        lines.append(_rule_line())
+        lines.append(_box_line(st.sage(_strip_control_chars(toast))))
+
+    lines.append(_rule_line("", left_corner=bl, right_corner=br))
+    rendered = "\n".join(lines)
+    return _ascii_safe_text(rendered) if ascii_only else rendered
+
+
+def _cmd_watch(args: argparse.Namespace, _st: _Style) -> int:
+    home_dir = Path(args.home_dir).expanduser() if getattr(args, "home_dir", None) else None
+    saved_mode = get_saved_statusline_mode(home_dir=home_dir)
+    mode = (getattr(args, "mode", None) or (saved_mode if saved_mode in _WATCH_MODES else "compact")).strip().lower()
+    if mode not in _WATCH_MODES:
+        mode = "compact"
+
+    interval = max(1.0, float(getattr(args, "interval", 4.0) or 4.0))
+    days = max(1, min(90, int(getattr(args, "days", 7) or 7)))
+    once = bool(getattr(args, "once", False))
+    plain = bool(getattr(args, "plain", False))
+    use_color = (not plain) and (not bool(os.environ.get("NO_COLOR"))) and (once or sys.stdout.isatty())
+    ascii_only = _use_ascii_symbols()
+
+    project_id = (getattr(args, "project", None) or "").strip()
+    target_dir = str(Path(getattr(args, "project_dir", None) or os.getcwd()).expanduser().resolve())
+    proj = resolve_project_fast(target_dir, home_dir=home_dir)
+    project_name = _strip_control_chars(proj.get("name")) or project_id or "project"
+    if not project_id:
+        git_root, _, _ = _git_scope(target_dir)
+        if git_root or is_project_enabled(proj["id"], cwd=target_dir, home_dir=home_dir):
+            project_id = proj["id"]
+        else:
+            active = get_active_project(home_dir)
+            if isinstance(active, dict) and active.get("id"):
+                project_id = str(active["id"])
+                project_name = _strip_control_chars(active.get("name")) or project_name
+
+    server_url = (getattr(args, "server", None) or "").strip().rstrip("/") or None
+    if server_url and not is_safe_endpoint(server_url):
+        print(f"error: refusing insecure remote HTTP URL '{server_url}'. Use https:// or http://127.0.0.1.", file=sys.stderr)
+        return 2
+
+    def _term_width() -> int:
+        try:
+            return shutil.get_terminal_size((84, 24)).columns
+        except OSError:
+            return 84
+
+    data, source, err_note = _fetch_watch_snapshot(
+        project_id=project_id,
+        project_name=project_name,
+        server_url=server_url,
+        home_dir=home_dir,
+        days=days,
+    )
+    updated_label = datetime.now().strftime("%H:%M:%S")
+    toast = f"Offline fallback ({err_note})" if (source != "live" and err_note) else ""
+
+    if once:
+        print(
+            _render_watch_frame(
+                data,
+                mode=mode,
+                width=_term_width(),
+                color=(not plain) and (not bool(os.environ.get("NO_COLOR"))) and sys.stdout.isatty(),
+                ascii_only=ascii_only,
+                toast=toast,
+                source=source,
+                updated_label=updated_label,
+            )
+        )
+        return 0
+
+    interactive_tty = sys.stdin.isatty() and sys.stdout.isatty()
+    old_term_attrs: Any = None
+    termios_mod: Any = None
+    stdin_fd: Optional[int] = None
+
+    try:
+        if interactive_tty:
+            if os.name != "nt":
+                import termios
+                import tty
+
+                termios_mod = termios
+                stdin_fd = sys.stdin.fileno()
+                old_term_attrs = termios.tcgetattr(stdin_fd)
+                tty.setcbreak(stdin_fd)
+            sys.stdout.write("\033[?25l")
+            sys.stdout.flush()
+
+        last_fetch = time.monotonic()
+        needs_redraw = True
+        toast_expires = time.monotonic() + 3.0 if toast else 0.0
+
+        while True:
+            now = time.monotonic()
+            if toast and toast_expires > 0 and now >= toast_expires:
+                toast = ""
+                toast_expires = 0.0
+                needs_redraw = True
+
+            if now - last_fetch >= interval:
+                data, source, err_note = _fetch_watch_snapshot(
+                    project_id=project_id,
+                    project_name=project_name,
+                    server_url=server_url,
+                    home_dir=home_dir,
+                    days=days,
+                )
+                updated_label = datetime.now().strftime("%H:%M:%S")
+                last_fetch = time.monotonic()
+                needs_redraw = True
+
+            if needs_redraw:
+                frame = _render_watch_frame(
+                    data,
+                    mode=mode,
+                    width=_term_width(),
+                    color=use_color,
+                    ascii_only=ascii_only,
+                    toast=toast,
+                    source=source,
+                    updated_label=updated_label,
+                )
+                if interactive_tty:
+                    sys.stdout.write("\033[2J\033[H" + frame + "\n")
+                else:
+                    sys.stdout.write(frame + "\n")
+                sys.stdout.flush()
+                needs_redraw = False
+
+            wait_slice = min(0.2, max(0.05, interval - (time.monotonic() - last_fetch)))
+            if not interactive_tty:
+                time.sleep(wait_slice)
+                continue
+
+            key = _read_key_nonblocking(wait_slice)
+            if not key:
+                continue
+            low_key = key.lower()
+            if low_key == "q" or key == "\x03":
+                break
+            elif key == "1":
+                mode = "lite"
+                try:
+                    set_saved_statusline_mode("lite", home_dir=home_dir)
+                except OSError:
+                    pass
+                toast = "Switched to lite mode"
+                toast_expires = time.monotonic() + 2.0
+                needs_redraw = True
+            elif key == "2":
+                mode = "compact"
+                try:
+                    set_saved_statusline_mode("compact", home_dir=home_dir)
+                except OSError:
+                    pass
+                toast = "Switched to compact mode"
+                toast_expires = time.monotonic() + 2.0
+                needs_redraw = True
+            elif key == "3":
+                mode = "full"
+                try:
+                    set_saved_statusline_mode("full", home_dir=home_dir)
+                except OSError:
+                    pass
+                toast = "Switched to full mode"
+                toast_expires = time.monotonic() + 2.0
+                needs_redraw = True
+            elif low_key == "r":
+                data, source, err_note = _fetch_watch_snapshot(
+                    project_id=project_id,
+                    project_name=project_name,
+                    server_url=server_url,
+                    home_dir=home_dir,
+                    days=days,
+                )
+                updated_label = datetime.now().strftime("%H:%M:%S")
+                last_fetch = time.monotonic()
+                toast = "Refreshed from server" if source == "live" else f"Refresh failed ({err_note or 'offline'})"
+                toast_expires = time.monotonic() + 2.5
+                needs_redraw = True
+            elif low_key == "c":
+                _ok, msg = _copy_to_clipboard("/compact")
+                toast = msg
+                toast_expires = time.monotonic() + 3.0
+                needs_redraw = True
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if old_term_attrs is not None and termios_mod is not None and stdin_fd is not None:
+            try:
+                termios_mod.tcsetattr(stdin_fd, termios_mod.TCSADRAIN, old_term_attrs)
+            except Exception:
+                pass
+        if interactive_tty:
+            try:
+                sys.stdout.write("\033[?25h\n")
+                sys.stdout.flush()
+            except Exception:
+                pass
+    return 0
+
+
+def _tmux_conf_path(home_dir: Optional[Path] = None) -> Path:
+    base = Path(home_dir).expanduser() if home_dir is not None else Path.home()
+    return base / ".tmux.conf"
+
+
+def _cmd_tmux(args: argparse.Namespace, st: _Style) -> int:
+    home_dir = Path(args.home_dir).expanduser() if getattr(args, "home_dir", None) else None
+    conf_path = _tmux_conf_path(home_dir)
+    managed_block = f"{_TMUX_MARKER_BEGIN}\n{_TMUX_SNIPPET}\n{_TMUX_MARKER_END}\n"
+
+    if getattr(args, "install", False):
+        existing = conf_path.read_text(encoding="utf-8", errors="replace") if conf_path.is_file() else ""
+        if _TMUX_MARKER_BEGIN in existing and _TMUX_MARKER_END in existing:
+            pattern = re.compile(
+                re.escape(_TMUX_MARKER_BEGIN) + r"[\s\S]*?" + re.escape(_TMUX_MARKER_END) + r"\n?"
+            )
+            updated = pattern.sub(managed_block, existing)
+            status = "unchanged" if updated == existing else "updated"
+        else:
+            sep = "\n" if existing and not existing.endswith("\n") else ""
+            updated = existing + sep + ("\n" if existing else "") + managed_block
+            status = "installed"
+        if status != "unchanged":
+            conf_path.parent.mkdir(parents=True, exist_ok=True)
+            conf_path.write_text(updated, encoding="utf-8")
+        payload = {
+            "action": "install",
+            "status": status,
+            "path": str(conf_path),
+            "snippet": _TMUX_SNIPPET,
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2, sort_keys=True))
+            return 0
+        print(f"{st.green('✓')} PromptyQ tmux bar {status} in {conf_path}")
+        print(f"  Reload tmux: {st.bold('tmux source-file ~/.tmux.conf')}")
+        return 0
+
+    if getattr(args, "uninstall", False):
+        if not conf_path.is_file():
+            payload = {"action": "uninstall", "status": "not_found", "path": str(conf_path), "removed": False}
+            if args.json:
+                print(json.dumps(payload, indent=2, sort_keys=True))
+                return 0
+            print(f"{st.dim('No ~/.tmux.conf found at')} {conf_path}")
+            return 0
+        existing = conf_path.read_text(encoding="utf-8", errors="replace")
+        if _TMUX_MARKER_BEGIN not in existing:
+            payload = {"action": "uninstall", "status": "not_installed", "path": str(conf_path), "removed": False}
+            if args.json:
+                print(json.dumps(payload, indent=2, sort_keys=True))
+                return 0
+            print(f"{st.dim('No PromptyQ block found in')} {conf_path}")
+            return 0
+        pattern = re.compile(
+            r"\n?" + re.escape(_TMUX_MARKER_BEGIN) + r"[\s\S]*?" + re.escape(_TMUX_MARKER_END) + r"\n?"
+        )
+        cleaned = pattern.sub("\n", existing).lstrip("\n")
+        conf_path.write_text(cleaned, encoding="utf-8")
+        payload = {"action": "uninstall", "status": "removed", "path": str(conf_path), "removed": True}
+        if args.json:
+            print(json.dumps(payload, indent=2, sort_keys=True))
+            return 0
+        print(f"{st.green('✓')} Removed PromptyQ tmux block from {conf_path}")
+        return 0
+
+    payload = {
+        "action": "snippet",
+        "path": str(conf_path),
+        "snippet": _TMUX_SNIPPET,
+        "install_command": "pq tmux --install",
+        "reload_command": "tmux source-file ~/.tmux.conf",
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0
+
+    print(st.bold(st.cyan("PromptyQ tmux Live Bar (Claude Code · Codex CLI · Gemini CLI)")))
+    print(st.dim("Add this snippet to ~/.tmux.conf:"))
+    print("")
+    print(_TMUX_SNIPPET)
+    print("")
+    print(f"Tip: run {st.bold('pq tmux --install')} to append automatically, then {st.bold('tmux source-file ~/.tmux.conf')}.")
     return 0
 
 
@@ -2206,11 +3167,63 @@ def build_parser() -> argparse.ArgumentParser:
     p_st.set_defaults(handler=_cmd_status)
 
     # pq statusline
-    p_sl = sub.add_parser("statusline", help="Print a fast (<10ms) local status line for Claude Code.")
+    p_sl = sub.add_parser("statusline", help="Print a fast (<10ms) local status line for Claude Code or tmux.")
     p_sl.add_argument("--project-dir", default=None, help="Project directory (default: current directory).")
-    p_sl.add_argument("--detail", action="store_true", help="Show expanded 2-line view with 5 habits and solo mastery.")
+    p_sl.add_argument(
+        "--mode",
+        default=None,
+        choices=STATUSLINE_MODES,
+        help="Override saved bar mode (off|lite|compact|full).",
+    )
+    p_sl.add_argument("--detail", action="store_true", help="Alias for --mode full (2-line structured PonyTail strip).")
+    p_sl.add_argument("--plain", action="store_true", help="Disable ANSI color codes (recommended for tmux/scripts).")
+    p_sl.add_argument("--ansi", action="store_true", help="Force subtle ANSI colors unless --plain or NO_COLOR is set.")
     p_sl.add_argument("--home-dir", default=None, help="Override home directory.")
     p_sl.set_defaults(handler=_cmd_statusline)
+
+    # pq bar
+    p_bar = sub.add_parser("bar", help="Show or configure the live status bar mode (off|lite|compact|full).")
+    p_bar.add_argument(
+        "bar_mode",
+        nargs="?",
+        default=None,
+        choices=STATUSLINE_MODES,
+        help="Bar mode to persist in ~/.promptyq/config.json (off|lite|compact|full).",
+    )
+    p_bar.add_argument("--project-dir", default=None, help="Project directory for preview (default: current directory).")
+    p_bar.add_argument("--home-dir", default=None, help="Override home directory.")
+    p_bar.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_bar.set_defaults(handler=_cmd_bar)
+
+    # pq watch
+    p_watch = sub.add_parser(
+        "watch",
+        help="Interactive cross-platform PonyTail split-pane HUD (Claude Code, Codex CLI, Gemini CLI).",
+    )
+    p_watch.add_argument(
+        "--mode",
+        default=None,
+        choices=_WATCH_MODES,
+        help="Initial HUD density (lite|compact|full; default: saved bar mode or compact).",
+    )
+    p_watch.add_argument("--interval", type=float, default=4.0, help="Refresh interval in seconds (default: 4).")
+    p_watch.add_argument("--project", "-p", default=None, help="Project ID (default: current git repo or active project).")
+    p_watch.add_argument("--project-dir", default=None, help="Project directory (default: current directory).")
+    p_watch.add_argument("--days", type=int, default=7, help="Rolling evaluation window in days (1-90, default: 7).")
+    p_watch.add_argument("--server", default=None, help="Override server URL.")
+    p_watch.add_argument("--home-dir", default=None, help="Override home directory.")
+    p_watch.add_argument("--once", action="store_true", help="Render a single frame and exit 0.")
+    p_watch.add_argument("--plain", action="store_true", help="Disable ANSI color escape sequences.")
+    p_watch.set_defaults(handler=_cmd_watch)
+
+    # pq tmux
+    p_tmux = sub.add_parser("tmux", help="Print or install the ~/.tmux.conf live PromptyQ status bar snippet.")
+    tmux_grp = p_tmux.add_mutually_exclusive_group()
+    tmux_grp.add_argument("--install", action="store_true", help="Idempotently append the managed PromptyQ block to ~/.tmux.conf.")
+    tmux_grp.add_argument("--uninstall", action="store_true", help="Remove the managed PromptyQ block from ~/.tmux.conf.")
+    p_tmux.add_argument("--home-dir", default=None, help="Override home directory.")
+    p_tmux.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_tmux.set_defaults(handler=_cmd_tmux)
 
     # pq tail
     p_tail = sub.add_parser("tail", help="Tail local Claude Code, Codex CLI, and Gemini CLI transcripts.")

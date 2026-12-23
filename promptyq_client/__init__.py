@@ -6,6 +6,6 @@ local secret redaction, and per-repository opt-in management.
 """
 from __future__ import annotations
 
-__version__ = "3.3.2"
+__version__ = "3.3.3"
 
 __all__ = ["__version__"]
