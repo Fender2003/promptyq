@@ -246,6 +246,7 @@ run_uninstall() {
       "${PROMPTYQ_HOME}/receipt_hmac.key" \
       "${PROMPTYQ_HOME}/pq-hooks.log" \
       "${PROMPTYQ_HOME}/pq-tailer.log"
+    rm -rf "${PROMPTYQ_HOME}/score_cache"
     log_ok "Purged local spool, config, and registry under ${PROMPTYQ_HOME}"
   else
     log_ok "Preserved local config and spool under ${PROMPTYQ_HOME} (pass --purge with --uninstall to delete)"
@@ -372,12 +373,16 @@ main() {
   local existing_server_url=""
   if [[ "${SERVER_EXPLICIT}" -eq 0 && -f "${PROMPTYQ_HOME}/config.json" ]]; then
     existing_server_url="$("${venv_dir}/bin/python" -c 'import json, pathlib, sys
+from urllib.parse import urlparse
 p = pathlib.Path(sys.argv[1])
 try:
     d = json.loads(p.read_text(encoding="utf-8"))
     u = str(d.get("server_url") or "").strip().rstrip("/") if isinstance(d, dict) else ""
     if u:
-        print(u)
+        parsed = urlparse(u)
+        host = (parsed.hostname or "").strip().lower()
+        if parsed.scheme == "https" and host and host not in {"127.0.0.1", "localhost", "::1"}:
+            print(u)
 except Exception:
     pass' "${PROMPTYQ_HOME}/config.json" 2>/dev/null || true)"
   fi

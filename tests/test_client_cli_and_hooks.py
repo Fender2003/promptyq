@@ -1147,9 +1147,9 @@ def test_macos_mini_swift_user_agent_cache_clear_and_midnight_navy() -> None:
     assert swift_path.is_file()
     src = swift_path.read_text(encoding="utf-8")
 
-    # Sets PromptyQMini/3.3.1 user agent / version
-    assert 'applicationNameForUserAgent = "PromptyQMini/3.3.1"' in src
-    assert 'defaultVersion = "3.3.1"' in src
+    # Sets PromptyQMini/3.3.2 user agent / version
+    assert 'applicationNameForUserAgent = "PromptyQMini/3.3.2"' in src
+    assert 'defaultVersion = "3.3.2"' in src
 
     # Clears WKWebView disk and memory caches
     assert "WKWebsiteDataTypeDiskCache" in src
@@ -1164,6 +1164,587 @@ def test_macos_mini_swift_user_agent_cache_clear_and_midnight_navy() -> None:
     assert "green: 17.0 / 255.0" in src
     assert "blue: 32.0 / 255.0" in src
     assert "underPageBackgroundColor" in src
+
+
+# --------------------------------------------------------------------------------------
+# 9. v3.3.2: 7d Auto-Import, Server-Switch Offset Reset, Live Statusline, install.sh & SPDX
+# --------------------------------------------------------------------------------------
+
+def test_pq_enable_auto_imports_7d_vs_fresh_and_all_history(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import os
+    import time
+    from promptyq_client import pq_tailer
+
+    def _setup_case(name: str) -> tuple[Path, Path, Path, Path]:
+        home = tmp_path / f"home_{name}"
+        pq_home = home / ".promptyq"
+        home.mkdir(parents=True)
+        repo = tmp_path / f"repo_{name}"
+        repo.mkdir()
+
+        claude_proj = home / ".claude" / "projects" / f"proj-{name}"
+        claude_proj.mkdir(parents=True)
+
+        recent_file = claude_proj / "recent-sess.jsonl"
+        recent_records = [
+            {
+                "type": "user",
+                "sessionId": f"recent-sess-{name}",
+                "cwd": str(repo),
+                "timestamp": "2026-12-23T10:00:00Z",
+                "message": {"role": "user", "content": "Fix recent login timeout bug"},
+            },
+            {
+                "type": "assistant",
+                "sessionId": f"recent-sess-{name}",
+                "cwd": str(repo),
+                "timestamp": "2026-12-23T10:00:05Z",
+                "message": {
+                    "id": f"msg-recent-{name}",
+                    "model": "claude-sonnet-4-5",
+                    "usage": {"input_tokens": 120, "output_tokens": 45, "cache_read_input_tokens": 60},
+                    "content": [{"type": "text", "text": "Fixed login timeout cleanly."}],
+                },
+            },
+        ]
+        recent_file.write_text(
+            "\n".join(json.dumps(r) for r in recent_records) + "\n", encoding="utf-8"
+        )
+
+        old_file = claude_proj / "old-sess.jsonl"
+        old_records = [
+            {
+                "type": "user",
+                "sessionId": f"old-sess-{name}",
+                "cwd": str(repo),
+                "timestamp": "2026-12-01T10:00:00Z",
+                "message": {"role": "user", "content": "Ancient 20d prompt should be skipped in 7d mode"},
+            },
+            {
+                "type": "assistant",
+                "sessionId": f"old-sess-{name}",
+                "cwd": str(repo),
+                "timestamp": "2026-12-01T10:00:05Z",
+                "message": {
+                    "id": f"msg-old-{name}",
+                    "model": "claude-sonnet-4-5",
+                    "usage": {"input_tokens": 90, "output_tokens": 30, "cache_read_input_tokens": 20},
+                    "content": [{"type": "text", "text": "Handled 20 days ago."}],
+                },
+            },
+        ]
+        old_file.write_text(
+            "\n".join(json.dumps(r) for r in old_records) + "\n", encoding="utf-8"
+        )
+        old_ts = time.time() - 20.0 * 86400.0
+        os.utime(old_file, (old_ts, old_ts))
+
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("PROMPTYQ_HOME", str(pq_home))
+        monkeypatch.setenv("PROMPTYQ_SERVER_URL", "https://unreachable.promptyq.test")
+        monkeypatch.setenv("NO_COLOR", "1")
+        return home, repo, recent_file, old_file
+
+    flush_attempts: List[str] = []
+
+    def _unreachable_flush(spool, **kwargs):
+        flush_attempts.append(str(kwargs.get("endpoint") or "default"))
+        raise ConnectionRefusedError("simulated unreachable server")
+
+    monkeypatch.setattr(pq_tailer, "flush_spool", _unreachable_flush)
+    monkeypatch.setattr(
+        cli,
+        "_http_get_json",
+        lambda url, timeout=2.0, token=None: (0, None, "connection refused"),
+    )
+
+    # 1) Default `pq enable --json` -> 7d mode: ingests recent, bookmarks 20d old, attempts flush without crashing
+    home_7d, repo_7d, recent_7d, old_7d = _setup_case("7d")
+    rc_7d = cli.main(["enable", str(repo_7d), "--home-dir", str(home_7d), "--json"])
+    assert rc_7d == 0
+    out_7d = json.loads(capsys.readouterr().out)
+    assert out_7d["history_mode"] == "7d"
+    assert out_7d["import_history"] is False
+    assert out_7d["events_ingested"] > 0
+    assert out_7d["bookmarked_files"] == 1
+    assert out_7d["events_flushed"] == 0
+    assert len(flush_attempts) == 1
+
+    spool_7d = SpoolDB(home_7d / ".promptyq" / "spool.sqlite3")
+    events_7d = spool_7d.fetch_events(limit=100)
+    dumped_7d = json.dumps(events_7d)
+    assert "recent-sess-7d" in dumped_7d
+    assert "old-sess-7d" not in dumped_7d
+    assert "Ancient 20d prompt" not in dumped_7d
+
+    odb_7d = TailerOffsetDB(home_7d / ".promptyq" / "tailer_offsets.sqlite3")
+    old_cp_7d = odb_7d.get_checkpoint(old_7d)
+    assert old_cp_7d is not None
+    assert int(old_cp_7d["byte_offset"]) == old_7d.stat().st_size
+    recent_cp_7d = odb_7d.get_checkpoint(recent_7d)
+    assert recent_cp_7d is not None
+    assert int(recent_cp_7d["byte_offset"]) == recent_7d.stat().st_size
+
+    # 2) `pq enable --fresh --json` -> 0 events ingested, both files bookmarked at EOF
+    flush_attempts.clear()
+    home_fresh, repo_fresh, recent_fresh, old_fresh = _setup_case("fresh")
+    rc_fresh = cli.main(["enable", str(repo_fresh), "--fresh", "--home-dir", str(home_fresh), "--json"])
+    assert rc_fresh == 0
+    out_fresh = json.loads(capsys.readouterr().out)
+    assert out_fresh["history_mode"] == "fresh"
+    assert out_fresh["import_history"] is False
+    assert out_fresh["events_ingested"] == 0
+    assert out_fresh["bookmarked_files"] == 2
+    assert flush_attempts == []
+
+    spool_fresh = SpoolDB(home_fresh / ".promptyq" / "spool.sqlite3")
+    assert spool_fresh.pending_event_count() == 0
+    odb_fresh = TailerOffsetDB(home_fresh / ".promptyq" / "tailer_offsets.sqlite3")
+    for tf in (recent_fresh, old_fresh):
+        cp = odb_fresh.get_checkpoint(tf)
+        assert cp is not None
+        assert int(cp["byte_offset"]) == tf.stat().st_size
+
+    # 3) `pq enable --import-history --json` -> ingests BOTH recent and 20-day-old transcripts
+    flush_attempts.clear()
+    home_all, repo_all, recent_all, old_all = _setup_case("all")
+    rc_all = cli.main(["enable", str(repo_all), "--import-history", "--home-dir", str(home_all), "--json"])
+    assert rc_all == 0
+    out_all = json.loads(capsys.readouterr().out)
+    assert out_all["history_mode"] == "all"
+    assert out_all["import_history"] is True
+    assert out_all["bookmarked_files"] == 0
+    assert out_all["events_ingested"] >= 4
+    assert len(flush_attempts) == 1
+
+    spool_all = SpoolDB(home_all / ".promptyq" / "spool.sqlite3")
+    dumped_all = json.dumps(spool_all.fetch_events(limit=100))
+    assert "recent-sess-all" in dumped_all
+    assert "old-sess-all" in dumped_all
+    assert "Ancient 20d prompt" in dumped_all
+
+
+def test_tailer_offset_db_sync_server_url_clears_on_server_switch(
+    isolated_env: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import sqlite3
+
+    db_path = tmp_path / "sync_offsets.sqlite3"
+    odb = TailerOffsetDB(db_path)
+
+    dummy_file = tmp_path / "session.jsonl"
+    dummy_file.write_text('{"type": "user"}\n', encoding="utf-8")
+    odb.save_checkpoint(
+        dummy_file,
+        agent="claude",
+        inode=12345,
+        byte_offset=17,
+        file_size=17,
+        mtime_ns=999,
+        state={"project_id": "proj-1", "session_id": "s1"},
+    )
+    _, _, is_new_initial = odb.update_message_usage(
+        "claude",
+        "s1",
+        "msg-1",
+        {"input_tokens": 100, "output_tokens": 50},
+    )
+    assert is_new_initial is True
+
+    # Initial record returns False and preserves offsets/usage
+    assert odb.sync_server_url("http://127.0.0.1:8765") is False
+    assert odb.get_checkpoint(dummy_file) is not None
+
+    # Repeat call (including trailing slash normalization) returns False and preserves offsets/usage
+    assert odb.sync_server_url("http://127.0.0.1:8765/") is False
+    assert odb.get_checkpoint(dummy_file) is not None
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM file_offsets").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM seen_message_usage").fetchone()[0] == 1
+
+    # Switching server URL returns True and clears file_offsets + seen_message_usage
+    assert odb.sync_server_url("https://v3.92-5-14-65.sslip.io") is True
+    assert odb.get_checkpoint(dummy_file) is None
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM file_offsets").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM seen_message_usage").fetchone()[0] == 0
+        meta_val = conn.execute("SELECT value FROM meta WHERE key = 'server_url'").fetchone()[0]
+        assert meta_val == "https://v3.92-5-14-65.sslip.io"
+
+    # Subsequent call with same HTTPS URL returns False
+    assert odb.sync_server_url("https://v3.92-5-14-65.sslip.io") is False
+
+    # Regression #1: RFC 3986 scheme/host case normalization + trailing slash preserves offsets/usage
+    odb.save_checkpoint(
+        dummy_file,
+        agent="claude",
+        inode=12345,
+        byte_offset=17,
+        file_size=17,
+        mtime_ns=999,
+        state={"project_id": "proj-1", "session_id": "s1"},
+    )
+    odb.update_message_usage("claude", "s1", "msg-case", {"input_tokens": 25, "output_tokens": 10})
+    upper_url = cli.DEFAULT_HOSTED_SERVER_URL.upper() + "/"
+    assert odb.sync_server_url(upper_url) is False
+    assert odb.get_checkpoint(dummy_file) is not None
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM file_offsets").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM seen_message_usage").fetchone()[0] == 1
+
+    # Regression #2: Empty or whitespace stored meta['server_url'] updates in place (False) without wiping offsets
+    for blank_val in ("", "   \t\n  "):
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("UPDATE meta SET value = ? WHERE key = 'server_url'", (blank_val,))
+            conn.commit()
+        assert odb.sync_server_url("https://v3.92-5-14-65.sslip.io") is False
+        assert odb.get_checkpoint(dummy_file) is not None
+        with sqlite3.connect(db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM file_offsets").fetchone()[0] == 1
+            assert conn.execute("SELECT COUNT(*) FROM seen_message_usage").fetchone()[0] == 1
+            assert (
+                conn.execute("SELECT value FROM meta WHERE key = 'server_url'").fetchone()[0]
+                == "https://v3.92-5-14-65.sslip.io"
+            )
+
+    # CLI integration: `pq init --server https://...` triggers sync_server_url automatically when switching from loopback
+    monkeypatch.setattr(
+        cli,
+        "_http_post_json",
+        lambda url, payload, *, timeout=5.0, token=None, extra_headers=None: (
+            200,
+            {"token": "pq_tok_switch", "user_id": "anon_switch"},
+            None,
+        ),
+    )
+    assert cli.main(["init", "--local", "--home-dir", str(isolated_env), "--json"]) == 0
+    capsys.readouterr()
+
+    cli_odb_path = isolated_env / ".promptyq" / "tailer_offsets.sqlite3"
+    cli_odb = TailerOffsetDB(cli_odb_path)
+    cli_odb.save_checkpoint(
+        dummy_file,
+        agent="claude",
+        inode=67890,
+        byte_offset=17,
+        file_size=17,
+        mtime_ns=1000,
+        state={"project_id": "proj-cli", "session_id": "s-cli"},
+    )
+    cli_odb.update_message_usage("claude", "s-cli", "m-cli", {"input_tokens": 50, "output_tokens": 10})
+    assert cli_odb.get_checkpoint(dummy_file) is not None
+
+    assert (
+        cli.main(
+            [
+                "init",
+                "--server",
+                "https://v3.92-5-14-65.sslip.io",
+                "--home-dir",
+                str(isolated_env),
+                "--json",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    assert cli_odb.get_checkpoint(dummy_file) is None
+    with sqlite3.connect(cli_odb_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM file_offsets").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM seen_message_usage").fetchone()[0] == 0
+        assert (
+            conn.execute("SELECT value FROM meta WHERE key = 'server_url'").fetchone()[0]
+            == "https://v3.92-5-14-65.sslip.io"
+        )
+
+
+def test_pq_statusline_live_compact_detail_cache_permissions_and_fast_fallback(
+    isolated_env: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo = tmp_path / "statusline-repo"
+    repo.mkdir()
+    entry = enable_project(repo, home_dir=isolated_env)
+    pid = entry["id"]
+
+    # Reject path traversal project ids in _score_cache_path
+    assert cli._score_cache_path("../escape", home_dir=isolated_env) is None
+    assert cli._score_cache_path("..", home_dir=isolated_env) is None
+
+    def _make_score_payload(
+        *,
+        status: str = "clean",
+        polluted: bool = False,
+        turns: float = 1.5,
+    ) -> Dict[str, Any]:
+        return {
+            "project": {"id": pid, "name": "statusline-repo", "path": "/Users/alice/secret/statusline-repo"},
+            "api_token": "pq_secret_token_never_persist",
+            "token": "bearer_secret_never_persist",
+            "prompts": [{"text": "SECRET_USER_PROMPT_MUST_NOT_APPEAR"}],
+            "file_paths": ["/Users/alice/secret/statusline-repo/auth.py"],
+            "coach_view": {
+                "overall_score": 84,
+                "efficiency_score": 78,
+                "kv_cache_hit_pct": 91,
+                "waste_pct": 12,
+                "categories": [
+                    {"key": "prompt_clarity", "label": "Prompt Clarity", "score": 88},
+                    {"key": "plan_scope", "label": "Plan & Scope", "score": 82},
+                    {"key": "testing_debug", "label": "Testing & Debug", "score": 90},
+                    {"key": "security_quality", "label": "Security & Quality", "score": 85},
+                    {"key": "token_context", "label": "Token & Context", "score": 74},
+                ],
+                "thread_health": {
+                    "status": status,
+                    "context_polluted": polluted,
+                    "alert": "Secret alert mentioning /Users/alice/secret/auth.py",
+                    "avg_turns_to_green": turns,
+                },
+                "next_focus": {"text": "Secret next focus instruction"},
+            },
+            "mastery": {"assisted_pct": 85, "indep_pct": 72, "survival_14d_pct": 94},
+        }
+
+    # 1) `_save_score_cache` writes 0600 JSON with ONLY compact numeric summary fields
+    cache_path = cli._save_score_cache(pid, _make_score_payload(), home_dir=isolated_env)
+    assert cache_path is not None and cache_path.is_file()
+    assert stat.S_IMODE(cache_path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(cache_path.parent.stat().st_mode) == 0o700
+
+    raw_cache = cache_path.read_text(encoding="utf-8")
+    for forbidden in (
+        "SECRET_USER_PROMPT_MUST_NOT_APPEAR",
+        "pq_secret_token_never_persist",
+        "bearer_secret_never_persist",
+        "/Users/alice/secret",
+        "Secret alert",
+        "Secret next focus",
+    ):
+        assert forbidden not in raw_cache
+
+    parsed_cache = json.loads(raw_cache)
+    assert set(parsed_cache.keys()) == {
+        "project_name",
+        "overall_score",
+        "efficiency_score",
+        "kv_cache_hit_pct",
+        "waste_pct",
+        "thread_status",
+        "turns_to_green",
+        "categories",
+        "mastery",
+        "updated_at",
+    }
+
+    # Ensure UTF-8 symbols for compact/detail checks
+    monkeypatch.setattr(cli, "_use_ascii_symbols", lambda: False)
+
+    # 2) `pq statusline` compact mode: clean, polluted (/compact), drifting, and turns_to_green
+    assert cli.main(["statusline", "--project-dir", str(repo), "--home-dir", str(isolated_env)]) == 0
+    clean_out = capsys.readouterr().out.strip()
+    assert len(clean_out.splitlines()) == 1
+    for token_str in ("Craft 84", "Eff 78", "Cache 91%", "✓ clean", "1.5t"):
+        assert token_str in clean_out, f"Expected {token_str!r} in {clean_out!r}"
+
+    cli._save_score_cache(
+        pid,
+        _make_score_payload(status="polluted", polluted=True, turns=3.0),
+        home_dir=isolated_env,
+    )
+    assert cli.main(["statusline", "--project-dir", str(repo), "--home-dir", str(isolated_env)]) == 0
+    polluted_out = capsys.readouterr().out.strip()
+    assert "⚠ polluted (/compact)" in polluted_out
+    assert "3t" in polluted_out
+
+    cli._save_score_cache(
+        pid,
+        _make_score_payload(status="drifting", polluted=False, turns=2.2),
+        home_dir=isolated_env,
+    )
+    assert cli.main(["statusline", "--project-dir", str(repo), "--home-dir", str(isolated_env)]) == 0
+    drifting_out = capsys.readouterr().out.strip()
+    assert "⚠ drifting" in drifting_out
+    assert "2.2t" in drifting_out
+
+    # 3) `pq statusline --detail` prints 2 lines including all 5 Core Habits and Solo Mastery
+    assert cli.main(["statusline", "--project-dir", str(repo), "--home-dir", str(isolated_env), "--detail"]) == 0
+    detail_lines = capsys.readouterr().out.strip().splitlines()
+    assert len(detail_lines) == 2
+    assert "Craft 84/100" in detail_lines[0]
+    assert "Eff 78/100" in detail_lines[0]
+    assert "Cache 91%" in detail_lines[0]
+    for habit_token in ("Clarity 88", "Plan 82", "Test 90", "Sec 85", "Context 74", "Solo 72%"):
+        assert habit_token in detail_lines[1], f"Missing {habit_token!r} in {detail_lines[1]!r}"
+
+    # 4) Cache-absent fallback: never blocks on network I/O, prints `ready` / `saved:`, and rate-limits background refresh
+    cache_path.unlink()
+    lock_path = cache_path.parent / f".{pid}.refresh.lock"
+    lock_path.unlink(missing_ok=True)
+
+    def _forbid_network(*args, **kwargs):
+        raise AssertionError("pq statusline must never block on synchronous network I/O")
+
+    spawns: List[List[str]] = []
+
+    def _fake_popen(cmd, **kwargs):
+        spawns.append(list(cmd))
+        return object()
+
+    monkeypatch.setattr(cli, "_http_get_json", _forbid_network)
+    monkeypatch.setattr(cli.subprocess, "Popen", _fake_popen)
+    monkeypatch.setenv("PROMPTYQ_SERVER_URL", "https://promptyq.example.com")
+    monkeypatch.delenv("PROMPTYQ_SCORE_REFRESH_ACTIVE", raising=False)
+
+    # First cache-absent call prints `ready` and spawns exactly 1 rate-limited refresh + writes lock file
+    assert cli.main(["statusline", "--project-dir", str(repo), "--home-dir", str(isolated_env)]) == 0
+    ready_out = capsys.readouterr().out.strip()
+    assert "ready" in ready_out
+    assert len(spawns) == 1
+    assert "--refresh-cache-only" in spawns[0]
+    assert lock_path.is_file()
+
+    # Immediate repeat call is rate-limited by lock file (no second subprocess spawned)
+    assert cli.main(["statusline", "--project-dir", str(repo), "--home-dir", str(isolated_env)]) == 0
+    capsys.readouterr()
+    assert len(spawns) == 1
+
+    # Recursion guard env var blocks spawn even if lock file is absent
+    lock_path.unlink(missing_ok=True)
+    monkeypatch.setenv("PROMPTYQ_SCORE_REFRESH_ACTIVE", "1")
+    assert cli._spawn_background_score_refresh(pid, home_dir=isolated_env) is False
+    assert len(spawns) == 1
+
+    # When local spool has saved tokens from pq-run, cache-absent fallback prints `saved:`
+    from datetime import datetime, timezone
+    from promptyq_client.pq_run import BucketAReceipt
+
+    spool = SpoolDB(isolated_env / ".promptyq" / "spool.sqlite3")
+    spool.record_receipt(
+        BucketAReceipt(
+            receipt_id="rcpt-statusline-1",
+            created_at=datetime.now(timezone.utc).isoformat(),
+            project_id=pid,
+            project_name="statusline-repo",
+            command="pytest -q",
+            profile="pytest",
+            exit_code=0,
+            raw_bytes=20000,
+            distilled_bytes=800,
+            tokens_raw=5000,
+            tokens_distilled=200,
+            tokens_saved=4800,
+            raw_sha256="a" * 64,
+            distilled_sha256="b" * 64,
+            raw_log_path=str(tmp_path / "raw.log"),
+            duration_ms=42,
+            signature_alg="hmac-sha256",
+            signature="c" * 64,
+        )
+    )
+    assert cli.main(["statusline", "--project-dir", str(repo), "--home-dir", str(isolated_env)]) == 0
+    saved_out = capsys.readouterr().out.strip()
+    assert "saved:" in saved_out
+
+
+def test_install_sh_ignores_stale_loopback_and_pyproject_spdx_clean(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    import subprocess
+    import warnings
+    import setuptools.build_meta as build_meta
+
+    repo_root = Path(__file__).resolve().parent.parent
+    install_sh = repo_root / "install.sh"
+    assert install_sh.is_file()
+
+    def _run_install(case_name: str, existing_server_url: str | None, extra_args: List[str]) -> tuple[str, List[str]]:
+        fake_home = tmp_path / f"inst_{case_name}"
+        pq_home = fake_home / ".promptyq"
+        venv_bin = pq_home / "venv" / "bin"
+        venv_bin.mkdir(parents=True)
+
+        # Stub venv executables so install.sh executes its real bash/python server-selection logic offline
+        (venv_bin / "python").symlink_to(sys.executable)
+        pip_stub = venv_bin / "pip"
+        pip_stub.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        pip_stub.chmod(0o755)
+
+        args_log = fake_home / "pq_args.log"
+        pq_stub = venv_bin / "pq"
+        pq_stub.write_text(
+            f'#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "{args_log}"\nexit 0\n',
+            encoding="utf-8",
+        )
+        pq_stub.chmod(0o755)
+        pq_run_stub = venv_bin / "pq-run"
+        pq_run_stub.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        pq_run_stub.chmod(0o755)
+
+        if existing_server_url is not None:
+            (pq_home / "config.json").write_text(
+                json.dumps({"server_url": existing_server_url}), encoding="utf-8"
+            )
+
+        env = dict(os.environ)
+        env["HOME"] = str(fake_home)
+        env.pop("PROMPTYQ_SERVER_URL", None)
+        env.pop("PROMPTYQ_HOME", None)
+
+        proc = subprocess.run(
+            ["bash", str(install_sh), "--no-launch", "--no-app", *extra_args],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, f"install.sh failed ({case_name}):\n{proc.stdout}\n{proc.stderr}"
+        recorded_args = args_log.read_text(encoding="utf-8").splitlines() if args_log.is_file() else []
+        return proc.stdout, recorded_args
+
+    # 1) Custom remote HTTPS server_url in existing config.json is preserved
+    out_custom, args_custom = _run_install("custom", "https://custom.example.com", [])
+    assert "Server     : https://custom.example.com" in out_custom
+    assert args_custom == ["init"]
+
+    # 2) Stale loopback http://127.0.0.1:8765 is ignored -> falls back to default hosted URL
+    out_stale, args_stale = _run_install("stale_loopback", "http://127.0.0.1:8765", [])
+    assert f"Server     : {cli.DEFAULT_HOSTED_SERVER_URL}" in out_stale
+    assert args_stale == ["init", "--server", cli.DEFAULT_HOSTED_SERVER_URL]
+
+    # 3) Explicit --local overrides and targets http://127.0.0.1:8765
+    out_local, args_local = _run_install("explicit_local", "https://custom.example.com", ["--local"])
+    assert "Server     : http://127.0.0.1:8765" in out_local
+    assert args_local == ["init", "--server", "http://127.0.0.1:8765"]
+
+    # 4) pyproject.toml uses SPDX `license = "MIT"` with no deprecated license classifier & 0 setuptools warnings
+    pyproject_text = (repo_root / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'license = "MIT"' in pyproject_text
+    assert 'license = {text = "MIT"}' not in pyproject_text
+    assert "License :: OSI Approved :: MIT License" not in pyproject_text
+    assert f'version = "{__version__}"' in pyproject_text
+
+    meta_dir = tmp_path / "wheel_meta"
+    meta_dir.mkdir()
+    monkeypatch.chdir(repo_root)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        dist_info = build_meta.prepare_metadata_for_build_wheel(str(meta_dir))
+    assert dist_info.startswith(f"promptyq_client-{__version__}")
+    assert caught == [], f"Unexpected setuptools metadata warnings: {[str(w.message) for w in caught]}"
+
 
 
 
