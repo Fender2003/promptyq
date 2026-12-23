@@ -22,7 +22,7 @@ let DEFAULT_HOSTED_SERVER_URL = "https://v3.92-5-14-65.sslip.io"
 // MARK: - Client Version & Update Helpers
 
 enum ClientVersion {
-    static let defaultVersion = "3.3.2"
+    static let defaultVersion = "3.3.3"
 
     static let current: String = {
         if let raw = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
@@ -1096,7 +1096,7 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
-        config.applicationNameForUserAgent = "PromptyQMini/3.3.2"
+        config.applicationNameForUserAgent = "PromptyQMini/3.3.3"
         config.userContentController.add(self, name: "promptyq")
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
 

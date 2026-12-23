@@ -2,10 +2,13 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](pyproject.toml)
+[![Docs](https://img.shields.io/badge/Docs-DOCS.md-2563EB.svg)](DOCS.md)
 
 **PromptyQ Thin Client** is the auditable, **MIT-licensed open-source local client** for [PromptyQ](https://github.com/Fender2003/promptyq) — working across **macOS, Linux, and Windows** with **zero external Python runtime dependencies** (pure Python 3.10+ standard library).
 
-> **Open-Core Architecture:** This repository contains **only** the auditable local client layer — CLI (`pq`, `pq-run`), Claude Code / Codex CLI / Gemini CLI hook shims, local transcript tailer, client-side secret redaction, native macOS `PromptyQ.app` floating drawer (`macos-mini/`), and the VS Code extension (`vscode-extension/`). The hosted evaluation & coaching engine is operated separately and is proprietary.
+> **Documentation:** Read the full local guide in **[DOCS.md](DOCS.md)** or browse the live web docs at **[https://v3.92-5-14-65.sslip.io/docs](https://v3.92-5-14-65.sslip.io/docs)**.
+
+> **Open-Core Architecture:** This repository contains **only** the auditable local client layer — CLI (`pq`, `pq-run`), Claude Code / Codex CLI / Gemini CLI hook shims, native Claude Code plugin (`.claude-plugin/` + `skills/`), PonyTail-style live bars (`pq bar`, `pq statusline`, `pq watch`, `pq tmux`), local transcript tailer, client-side secret redaction, native macOS `PromptyQ.app` floating drawer (`macos-mini/`), and the VS Code extension (`vscode-extension/`). The hosted evaluation & coaching engine is operated separately and is proprietary.
 
 ---
 
@@ -17,7 +20,7 @@ Every line of code that touches your machine, git working tree, or local agent t
 - **Local Secret Redaction Before Spooling**: API keys (`sk-...`, `AKIA...`, `ghp_...`, `AIza...`, `xox...`), bearer tokens, URL passwords, and PEM private keys are scrubbed locally before events are written to `~/.promptyq/spool.sqlite3` or uploaded.
 - **Pixel-Free Image Metadata**: Raw image pixels and base64 blobs are stripped locally — only header metadata (`mime`, `bytes`, `width`, `height`, `intent_hint`) is kept.
 - **Transport Enforcement**: Remote uploads strictly require `https://` (plain `http://` is permitted only for local loopback).
-- **Owner-Only Permissions (`0600`)**: Config, project registry, SQLite spool, tailer offsets, and raw `pq-run` logs are created with mode `0600`.
+- **Owner-Only Permissions (`0600`)**: Config, project registry, score cache, SQLite spool, tailer offsets, and raw `pq-run` logs are created with mode `0600`.
 - **Zero External Python Dependencies**: `promptyq_client` uses only the Python 3.10+ standard library, installing in ~2 seconds with no ML or web-server packages.
 
 ---
@@ -30,7 +33,7 @@ Every line of code that touches your machine, git working tree, or local agent t
 curl -fsSL https://raw.githubusercontent.com/Fender2003/promptyq/main/install.sh | bash
 ```
 
-To point at a custom or self-hosted PromptyQ server immediately:
+To point at a custom or self-hosted PromptyQ server immediately (or skip compiling `PromptyQ.app` with `--no-app`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Fender2003/promptyq/main/install.sh | bash -s -- --server https://your-server.example.com
@@ -67,26 +70,53 @@ Or download and run with options:
 .\install.ps1 -Uninstall
 ```
 
-What `install.ps1` does:
-1. Detects Python 3.10+ (`py -3`, `python3`, `python`).
-2. Clones or fast-forward updates `https://github.com/Fender2003/promptyq.git` into `%USERPROFILE%\.promptyq\app` (preserving any existing configured `server_url` on upgrade).
-3. Writes `%USERPROFILE%\.local\bin\pq.cmd` and `%USERPROFILE%\.local\bin\pq-run.cmd` shims and adds `%USERPROFILE%\.local\bin` to your User `PATH` idempotently.
-4. Runs `pq init` to provision zero-signup anonymous auth and install Claude Code, Codex CLI, and Gemini CLI hooks.
+---
+
+## Live PonyTail Bars, Interactive HUD & Claude Code Plugin
+
+### Claude Code Live Bar (`pq bar`) & Native Plugin
+
+Switch Claude Code's native `statusLine` density anytime (`<10ms` zero-blocking local cache):
+
+```bash
+pq bar lite       # PQ 67 · Eff 75 · ✓
+pq bar compact    # PQ wayfarer · Craft 67 · Eff 75 · Cache 99% · ✓ clean · 2t
+pq bar full       # 2-line PonyTail detail strip with all 5 Core Habits + Solo Mastery
+pq bar off        # Hide statusLine cleanly
+```
+
+Or install PromptyQ directly as a native Claude Code plugin for `/pq`, `/pq-bar`, and `/pq-audit`:
+
+```text
+/plugin marketplace add Fender2003/promptyq
+/plugin install promptyq@promptyq
+```
+
+### Codex CLI, Gemini CLI & SSH Split-Pane HUD (`pq watch` & `pq tmux`)
+
+Drop a sleek 4–7 line interactive HUD into any terminal split (macOS, Linux, Windows, SSH):
+
+```bash
+pq watch              # Interactive keys: [1] lite [2] compact [3] full [r] refresh [c] copy /compact [q] quit
+pq watch --once       # Render a single snapshot frame and exit 0
+pq tmux --install     # Add live `#(pq statusline --plain)` right into ~/.tmux.conf
+```
 
 ---
 
 ## Quick Start (macOS, Linux & Windows)
 
 ```bash
-# 1. Opt in a specific repository (existing history is bookmarked at EOF by default)
+# 1. Opt in a specific repository (imports last 7 days by default; pass --fresh to start from 0)
 cd ~/code/my-project
 pq enable
 
 # 2. View live Craft Score, Efficiency, 5 Core Habits & Project Mastery right in your terminal
 pq score
 
-# 3. Inspect client version, server health, hooks, spool depth, and tracked repos
-pq status
+# 3. Switch live Claude Code status bar density or launch the split-pane HUD
+pq bar full
+pq watch
 
 # 4. Run verbose test/build commands through the error-preserving output distiller
 pq run -- pytest -q
@@ -108,12 +138,18 @@ pq update
 
 ## CLI Reference (`pq`)
 
+Full documentation with metric explanations and agent setup lives in **[DOCS.md](DOCS.md)** and **[https://v3.92-5-14-65.sslip.io/docs](https://v3.92-5-14-65.sslip.io/docs)**.
+
 | Command | Description |
 | --- | --- |
-| `pq init [--server <url>] [--agents claude,codex,gemini]` | Install hooks, `/pq` agent skills, Claude `statusLine`, and save server URL |
-| `pq enable [path] [--json]` | Opt a repository into tracking (bookmarks existing history to EOF unless `--import-history`) |
+| `pq init [--server <url>] [--agents claude,codex,gemini]` | Install hooks, `/pq` + `/pq-bar` + `/pq-audit` commands, Claude `statusLine`, and save server URL |
+| `pq enable [path] [--fresh \| --import-history] [--json]` | Opt a repository into tracking (imports last 7 days by default; `--fresh` bookmarks at EOF) |
 | `pq disable [path]` | Pause tracking for a repository |
-| `pq score [--project <id>] [--days 7] [--json]` | Display live Craft Score, Efficiency, 5 Core Habits, Project Mastery & Context Polluted alerts in any terminal (macOS, Linux, Windows) |
+| `pq score [--project <id>] [--days 7] [--json]` | Display live Craft Score, Efficiency, 5 Core Habits, Project Mastery & Context Polluted alerts |
+| `pq watch [--mode lite\|compact\|full] [--interval 4] [--once]` | Interactive cross-platform PonyTail split-pane HUD (`1/2/3/r/c/q`) for Claude Code, Codex CLI & Gemini CLI |
+| `pq bar [off\|lite\|compact\|full] [--json]` | Show or persist the live status bar mode in `~/.promptyq/config.json` (`0600`) |
+| `pq statusline [--mode ...] [--detail] [--plain] [--ansi]` | Fast (`<10ms`) local-cache status line for Claude Code & tmux |
+| `pq tmux [--install \| --uninstall]` | Print or install the `~/.tmux.conf` live PromptyQ status bar block |
 | `pq projects` | List tracked and detected repositories |
 | `pq status` | Show client version, server `/healthz` & `/api/v3/client/version`, hooks, spool depth, and repos |
 | `pq login [--server <url>] [--token <tok>]` | Open browser sign-in or save bearer token in `~/.promptyq/config.json` (`0600`) |
@@ -132,8 +168,10 @@ pq update
 ## Repository Layout
 
 - `promptyq_client/` — Pure Python 3.10+ stdlib thin client (`cli.py`, `pq_hooks.py`, `pq_tailer.py`, `pq_run.py`, `pq_projects.py`, `git_snapshot.py`, `bootstrap_app.py`)
+- `.claude-plugin/` & `skills/` — Native Claude Code plugin manifest (`plugin.json`, `marketplace.json`) and `/pq`, `/pq-bar`, `/pq-audit` skills
 - `macos-mini/` — Native Swift/AppKit/WKWebView floating collapsible sidebar (`PromptyQ.app`, ~2 MB, zero Electron)
 - `vscode-extension/` — Passive IDE LSP bridge & Cockpit HUD extension (`promptyq.promptyq-vscode`)
+- `DOCS.md` — Comprehensive public documentation (also hosted at [https://v3.92-5-14-65.sslip.io/docs](https://v3.92-5-14-65.sslip.io/docs))
 - `scripts/build-mac-mini.sh` — Local macOS `.app` / `.dmg` builder using Apple `swiftc`
 - `scripts/generate_app_icon.py` — Pure-Python midnight-blue Q-Aperture `.icns` & `.png` icon generator
 - `install.sh` — 1-command macOS & Linux thin-client installer

@@ -1399,13 +1399,16 @@ def _is_promptyq_statusline(entry: Any) -> bool:
 def _render_claude_pq_command(pq_cmd: str) -> str:
     return (
         "---\n"
-        "description: PromptyQ per-project tracking control, status, spool flush, and Mini Sidebar\n"
-        'argument-hint: "[on|off|status|flush|mini|projects|tail|update|doctor]"\n'
+        "description: PromptyQ live Craft Score, Efficiency, 5 Core Habits, Project Mastery, bar mode & tracking control\n"
+        'argument-hint: "[score|bar|audit|watch|on|off|status|flush|mini|projects|tail|update|doctor]"\n'
         "---\n\n"
         f"{_SKILL_MARKER_HTML}\n"
         "# PromptyQ (`/pq`)\n\n"
         "Run the matching PromptyQ CLI action for `$ARGUMENTS` using Bash and present a concise summary:\n\n"
-        f"- **No arguments or `status`**: run `{pq_cmd} status` to inspect client version, server reachability, hooks, and spool status.\n"
+        f"- **No arguments or `score`**: run `{pq_cmd} score` to display live Craft Score, Efficiency, 5 Core Habits, and Project Mastery.\n"
+        f"- **`bar [off|lite|compact|full]`**: run `{pq_cmd} bar $ARGUMENTS` to inspect or switch the live Claude Code status bar mode.\n"
+        f"- **`audit`**: run `{pq_cmd} score --json` and summarize Context Polluted status, active domain gaps, and the lowest-scoring habit to focus on next.\n"
+        f"- **`status`**: run `{pq_cmd} status` to inspect client version, server reachability, hooks, and spool status.\n"
         f"- **`on`** (or `enable`): run `{pq_cmd} enable .` to activate tracking ONLY for this repository (pass `--import-history` only if the user explicitly asked).\n"
         f"- **`off`** (or `disable`): run `{pq_cmd} disable .` to pause tracking for this repository.\n"
         f"- **`flush`**: run `{pq_cmd} flush` to upload pending redacted spool events immediately.\n"
@@ -1414,6 +1417,37 @@ def _render_claude_pq_command(pq_cmd: str) -> str:
         f"- **`projects`**: run `{pq_cmd} projects` to list opted-in and detected repositories.\n"
         f"- **`update`**: run `{pq_cmd} update --check` to check for client updates.\n"
         f"- **`doctor`**: run `{pq_cmd} doctor` to run local diagnostics.\n"
+    )
+
+
+def _render_claude_pq_bar_command(pq_cmd: str) -> str:
+    return (
+        "---\n"
+        "description: Switch the live PromptyQ Claude Code status bar mode (off, lite, compact, full)\n"
+        'argument-hint: "[off|lite|compact|full]"\n'
+        "---\n\n"
+        f"{_SKILL_MARKER_HTML}\n"
+        "# PromptyQ Live Bar (`/pq-bar`)\n\n"
+        "Configure the PonyTail-style live status bar rendered by Claude Code `statusLine`.\n\n"
+        f"- Run `{pq_cmd} bar` if `$ARGUMENTS` is empty to show the current mode and live preview.\n"
+        f"- Otherwise run `{pq_cmd} bar $ARGUMENTS` (valid modes: `off`, `lite`, `compact`, `full`).\n"
+        "- Report the active mode and preview concisely.\n"
+    )
+
+
+def _render_claude_pq_audit_command(pq_cmd: str) -> str:
+    return (
+        "---\n"
+        "description: Audit Context Polluted status, active domain gaps, and top engineering habit to improve\n"
+        'argument-hint: "[--days 7]"\n'
+        "---\n\n"
+        f"{_SKILL_MARKER_HTML}\n"
+        "# PromptyQ Thread & Domain Audit (`/pq-audit`)\n\n"
+        f"Run `{pq_cmd} score --json` via Bash and report a crisp 4-bullet audit:\n\n"
+        "1. **Context Health**: State whether `coach_view.thread_health.context_polluted` is true or `status` is `drifting`/`clean`; if polluted, recommend running `/compact` or starting a fresh chat.\n"
+        "2. **Craft & Efficiency**: Report `overall_score`, `efficiency_score`, `waste_pct`, and `kv_cache_hit_pct`.\n"
+        "3. **Top Habit to Improve**: Identify the lowest-scoring category in `coach_view.categories` plus `coach_view.next_focus.text`.\n"
+        "4. **Active Domain Gaps**: List any `active_domains` with `gap_count > 0` and suggest one concrete next step.\n"
     )
 
 
@@ -1487,6 +1521,8 @@ def _skill_targets(
         a = agent.strip().lower()
         if a == "claude":
             targets["claude"] = (home / ".claude" / "commands" / "pq.md", _SKILL_MARKER_HTML)
+            targets["claude_bar"] = (home / ".claude" / "commands" / "pq-bar.md", _SKILL_MARKER_HTML)
+            targets["claude_audit"] = (home / ".claude" / "commands" / "pq-audit.md", _SKILL_MARKER_HTML)
         elif a == "codex":
             targets["codex"] = (home / ".codex" / "skills" / "promptyq" / "SKILL.md", _SKILL_MARKER_HTML)
         elif a == "gemini":
@@ -1513,6 +1549,8 @@ def install_agent_skills(
     targets = _skill_targets(agents, home_dir=home_dir, project_dir=project_dir)
     renderers: Dict[str, Callable[[str], str]] = {
         "claude": _render_claude_pq_command,
+        "claude_bar": _render_claude_pq_bar_command,
+        "claude_audit": _render_claude_pq_audit_command,
         "codex": _render_codex_skill,
         "gemini": _render_gemini_command_toml,
         "cursor": _render_cursor_mini_mdc,

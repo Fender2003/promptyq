@@ -1,0 +1,22 @@
+{
+  "name": "promptyq",
+  "version": "3.3.3",
+  "description": "Live Craft Score, Efficiency, 5 Core Habits, Project Mastery, and Context Polluted alerts directly inside Claude Code via statusLine, /pq skills, and privacy-preserving local hooks.",
+  "author": {
+    "name": "Dhruv Thakkar",
+    "email": "thakkardhruv033@gmail.com"
+  },
+  "homepage": "https://v3.92-5-14-65.sslip.io",
+  "repository": "https://github.com/Fender2003/promptyq",
+  "license": "MIT",
+  "keywords": [
+    "promptyq",
+    "claude-code",
+    "prompt-coaching",
+    "craft-score",
+    "statusline",
+    "context-health",
+    "developer-tools"
+  ],
+  "skills": "./skills/"
+}
