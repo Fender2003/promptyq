@@ -1556,7 +1556,7 @@ def _render_claude_pq_audit_command(pq_cmd: str) -> str:
         f"{_SKILL_MARKER_HTML}\n"
         "# PromptyQ Thread & Domain Audit (`/pq-audit`)\n\n"
         f"Run `{pq_cmd} score --json` via Bash and report a crisp 4-bullet audit:\n\n"
-        "1. **Context Health**: State whether `coach_view.thread_health.context_polluted` is true or `status` is `drifting`/`clean`; if polluted, recommend running `/compact` or starting a fresh chat.\n"
+        "1. **Context Health**: State whether `coach_view.thread_health.context_polluted` is true or `status` is `polluted`/`watch`/`drifting`/`clean`; if polluted or watch, highlight `thread_health.alert` and recommend running `/compact` or starting a fresh chat.\n"
         "2. **Craft & Efficiency**: Report `overall_score`, `efficiency_score`, `waste_pct`, and `kv_cache_hit_pct`.\n"
         "3. **Top Habit to Improve**: Identify the lowest-scoring category in `coach_view.categories` plus `coach_view.next_focus.text`.\n"
         "4. **Active Domain Gaps**: List any `active_domains` with `gap_count > 0` and suggest one concrete next step.\n"

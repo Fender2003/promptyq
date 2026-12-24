@@ -86,6 +86,9 @@ _CLAUDE_LOCAL_META_COMMANDS = frozenset({
     "/cost", "/context", "/config", "/doctor", "/login", "/logout", "/memory",
     "/mcp", "/permissions", "/resume", "/vim", "/theme", "/terminal-setup",
     "/add-dir", "/bug", "/export", "/init", "/release-notes", "/usage",
+    "/plugin", "/plugins",
+    "/pq", "/pq-bar", "/pq-audit",
+    "/promptyq:pq", "/promptyq:pq-bar", "/promptyq:pq-audit",
 })
 _SUBAGENT_EDIT_TOOLS = frozenset({
     "edit", "write", "multiedit", "notebookedit", "edit_file", "write_file",
@@ -1926,11 +1929,23 @@ def parse_claude_transcript(
                         },
                     )
 
-            # Local harness meta commands (/model, /clear, /compact, etc.) emit slash_command_invoked
-            # without creating a synthetic human prompt_submitted turn.
-            is_local_meta_cmd = bool(xml_slash_cmd and xml_slash_cmd.lower() in _CLAUDE_LOCAL_META_COMMANDS)
-            if not clean_prompt and not images and (not xml_slash_cmd or is_local_meta_cmd):
-                if is_local_meta_cmd and xml_slash_cmd:
+            # Local harness meta commands (/model, /clear, /compact, /pq, /pq-audit, etc.) emit
+            # slash_command_invoked without creating a synthetic human prompt_submitted turn.
+            plain_tokens = clean_prompt.strip().split() if clean_prompt else []
+            plain_meta_cmd = (
+                plain_tokens[0].lower()
+                if plain_tokens and plain_tokens[0].lower() in _CLAUDE_LOCAL_META_COMMANDS and len(plain_tokens) <= 4
+                else None
+            )
+            effective_meta_cmd = (
+                xml_slash_cmd
+                if (xml_slash_cmd and xml_slash_cmd.lower() in _CLAUDE_LOCAL_META_COMMANDS)
+                else (plain_tokens[0] if plain_meta_cmd else None)
+            )
+            is_local_meta_cmd = bool(effective_meta_cmd)
+            if (not clean_prompt or plain_meta_cmd) and not images and (not xml_slash_cmd or is_local_meta_cmd):
+                if is_local_meta_cmd and effective_meta_cmd:
+                    meta_args = xml_slash_args or (" ".join(plain_tokens[1:]) if plain_meta_cmd else "")
                     _enqueue_event(
                         spool,
                         stats,
@@ -1941,7 +1956,7 @@ def parse_claude_transcript(
                                 session_id,
                                 "slash_command_invoked",
                                 turn_index=turn_index,
-                                extra={"command": xml_slash_cmd, "timestamp": ts},
+                                extra={"command": effective_meta_cmd, "timestamp": ts},
                             ),
                             "session_id": session_id,
                             "user_id": uid,
@@ -1953,9 +1968,9 @@ def parse_claude_transcript(
                                 "agent": "claude",
                                 "source": "tailer",
                                 "project": proj,
-                                "command": xml_slash_cmd,
-                                "slash_command": xml_slash_cmd,
-                                "args": xml_slash_args,
+                                "command": effective_meta_cmd,
+                                "slash_command": effective_meta_cmd,
+                                "args": meta_args,
                             },
                         },
                     )

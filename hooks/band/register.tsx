@@ -1,0 +1,350 @@
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
+
+import type { BandMode, PromptyQBandState } from './types'
+import {
+  BAND_MODES,
+  EMPTY_BAND,
+  baseName,
+  buildBandCols,
+  buildBandSvg,
+  fmtTurns,
+  healthDisplay,
+  healthTone,
+  normalizeMode,
+  parseScorePayload,
+  resolveProjectFromRegistry,
+  scoreTone,
+} from './metrics'
+
+const band = atom({ plugin: 'promptyq', key: 'band' } as const, EMPTY_BAND)
+const load = async ($: EngineInterface): Promise<PromptyQBandState> => ({
+  ...EMPTY_BAND,
+  ...(await read($, band)),
+})
+
+const homeDir = async ($: EngineInterface): Promise<string> =>
+  (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE')) ?? ''
+
+const promptyqDir = async ($: EngineInterface): Promise<string> => {
+  const override = await $.env.get('PROMPTYQ_HOME')
+  if (override && override.trim() !== '') return override.trim().replace(/\/+$/, '')
+  return `${await homeDir($)}/.promptyq`
+}
+
+// macOS GUI apps (Claude Desktop) often launch with a minimal PATH that omits ~/.local/bin.
+async function resolvePqBin($: EngineInterface): Promise<string> {
+  const pqHome = await promptyqDir($)
+  const home = await homeDir($)
+  const candidates = [
+    `${pqHome}/venv/bin/pq`,
+    `${pqHome}/bin/pq`,
+    `${pqHome}/venv/Scripts/pq.exe`,
+    `${home}/.local/bin/pq`,
+    `${home}/.local/bin/pq.cmd`,
+  ]
+  for (const cand of candidates) {
+    if (cand && (await $.fs.exists(cand).catch(() => false))) return cand
+  }
+  return 'pq'
+}
+
+async function resolveProjectRoot($: EngineInterface): Promise<string> {
+  const repo = await $.session.repo().catch(() => null)
+  if (repo?.root) return repo.root
+  return (await $.session.cwd().catch(() => '')) || ''
+}
+
+async function readLocalSnapshot($: EngineInterface, forceFetch = false): Promise<Partial<PromptyQBandState>> {
+  const pqHome = await promptyqDir($)
+  const root = await resolveProjectRoot($)
+  const regRaw = await $.fs.read(`${pqHome}/projects.json`).catch(() => '')
+  const entry = resolveProjectFromRegistry(regRaw, root)
+
+  const projectId = entry?.id ?? ''
+  const projectName = entry?.name || baseName(root) || 'project'
+  const projectPath = entry?.path || root
+  const enabled = entry ? entry.enabled : false
+
+  let scoreData: Partial<PromptyQBandState> | null = null
+  if (projectId !== '' && !forceFetch) {
+    const cacheRaw = await $.fs.read(`${pqHome}/score_cache/${projectId}.json`).catch(() => '')
+    scoreData = parseScorePayload(cacheRaw)
+  }
+
+  if (enabled && forceFetch) {
+    const pqBin = await resolvePqBin($)
+    const args = [pqBin, 'score', '--json']
+    if (projectPath) args.push('--project-dir', projectPath)
+    const res = await $.process.run(args).catch(() => undefined)
+    if (res && res.exitCode === 0 && res.stdout.trim() !== '') {
+      const liveParsed = parseScorePayload(res.stdout)
+      if (liveParsed) scoreData = liveParsed
+    }
+    if (projectId !== '' && scoreData === null) {
+      const cacheRaw = await $.fs.read(`${pqHome}/score_cache/${projectId}.json`).catch(() => '')
+      scoreData = parseScorePayload(cacheRaw)
+    }
+  }
+
+  return {
+    projectId,
+    projectName,
+    projectPath,
+    enabled,
+    ...(scoreData ?? { hasData: false }),
+  }
+}
+
+async function syncBand($: EngineInterface, forceFetch = false): Promise<PromptyQBandState> {
+  const savedMode = normalizeMode(await $.store.get('mode').catch(() => undefined), 'full')
+  const savedDetails = await $.store.get('details').catch(() => undefined)
+  const details = typeof savedDetails === 'boolean' ? savedDetails : true
+  const snap = await readLocalSnapshot($, forceFetch)
+  const effectiveMode: BandMode = snap.enabled === false && savedMode !== 'off' ? 'off' : savedMode
+
+  return update($, band, cur => {
+    const sameEnabledProject =
+      Boolean(snap.enabled) && Boolean(snap.projectId) && cur.projectId === snap.projectId
+    const baseState = sameEnabledProject ? { ...EMPTY_BAND, ...cur } : { ...EMPTY_BAND }
+    return {
+      ...baseState,
+      ...snap,
+      mode: effectiveMode,
+      details,
+    }
+  })
+}
+
+const runSkill = ($: EngineInterface, command: string, args = '') =>
+  $.command.run({ command, args }).catch(() => {})
+
+export const register: Register = on => {
+  let pendingRefresh = Promise.resolve()
+  const queueRefresh = (fn: () => Promise<void>) => {
+    pendingRefresh = pendingRefresh.then(fn, fn).catch(() => {})
+    return pendingRefresh
+  }
+
+  const hydrateAndMaybeFetch = async ($: EngineInterface) => {
+    const state = await syncBand($, false)
+    if (state.enabled && !state.hasData && state.mode !== 'off') {
+      queueRefresh(async () => {
+        await syncBand($, true)
+      })
+    }
+  }
+
+  on('session.start', async ($, e, next) => {
+    await hydrateAndMaybeFetch($).catch(() => {})
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('command.run', { command: ['clear', 'resume', 'branch'] }, async ($, e, next) => {
+    const prev = await $.session.id().catch(() => '')
+    const result = await next(e)
+    const after = await $.session.id().catch(() => '')
+    if (after !== prev) {
+      await hydrateAndMaybeFetch($).catch(() => {})
+    }
+    return result
+  }).catch(($, e, next) => next(e))
+
+  on('turn.complete', async ($, e, next) => {
+    // Only refresh on main-thread turns, never subagent turns, and never block the user.
+    if (e.agentId === undefined) {
+      queueRefresh(async () => {
+        const cur = await load($)
+        if (cur.mode !== 'off') {
+          await syncBand($, true)
+        }
+      })
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (e.props.hasSurvey) return next(e)
+    // Coexist cleanly with other AbovePrompt plugins (e.g. Ponytail) by stacking above them.
+    const below = await next(e).catch(() => undefined)
+
+    const b = await load($)
+
+    const setMode = async (mode: BandMode) => {
+      const pqBin = await resolvePqBin($)
+      const root = b.projectPath || (await resolveProjectRoot($))
+      await $.store.set('mode', mode).catch(() => {})
+
+      if (mode === 'off') {
+        await update($, band, cur => ({ ...cur, mode: 'off', enabled: false }))
+        if (root) {
+          await $.process.run([pqBin, 'disable', root]).catch(() => undefined)
+        }
+        await $.process.run([pqBin, 'bar', 'off']).catch(() => undefined)
+        return
+      }
+
+      const wasDisabled = !b.enabled
+      await update($, band, cur => ({ ...cur, mode, enabled: true }))
+      if (wasDisabled && root) {
+        await $.process.run([pqBin, 'enable', root]).catch(() => undefined)
+      }
+      await $.process.run([pqBin, 'bar', mode]).catch(() => undefined)
+      await syncBand($, true).catch(() => {})
+    }
+
+    const toggleDetails = async () => {
+      const nextDetails = !b.details
+      await update($, band, cur => ({ ...cur, details: nextDetails }))
+      await $.store.set('details', nextDetails).catch(() => {})
+    }
+
+    const openScore = () => runSkill($, 'promptyq:pq')
+    const openAudit = () => runSkill($, 'promptyq:pq-audit')
+
+    const refreshNow = async () => {
+      const pqBin = await resolvePqBin($)
+      await $.process.run([pqBin, 'flush']).catch(() => undefined)
+      await syncBand($, true).catch(() => {})
+      $.ui.toast('PromptyQ scores refreshed')
+    }
+
+    const openApp = async () => {
+      const pqBin = await resolvePqBin($)
+      const res = await $.process.run([pqBin, 'mini']).catch(() => undefined)
+      if (!res || res.exitCode !== 0) {
+        $.ui.toast('Run `pq mini` in terminal to open PromptyQ')
+      }
+    }
+
+    const { Box, Text, Button } = $.ui.resolve(e)
+    const width = e.surface === 'terminal' ? e.props.bodyColumns : undefined
+    const stack = (mine: NonNullable<typeof below>) =>
+      below ? (
+        <Box flexDirection="column">
+          {mine}
+          {below}
+        </Box>
+      ) : (
+        mine
+      )
+
+    if (!b.details) {
+      const craftStr = b.overallScore !== null ? `Craft ${b.overallScore}` : 'Craft --'
+      const effStr = b.efficiencyScore !== null ? `Eff ${b.efficiencyScore}` : 'Eff --'
+      const cacheStr = b.kvCacheHitPct !== null ? `${b.kvCacheHitPct}% cache` : ''
+      const ctxStr = healthDisplay(b.threadStatus)
+      const aiStr = b.mastery.assistedPct !== null ? `AI ${b.mastery.assistedPct}%` : ''
+      const turnsStr = fmtTurns(b.turnsToGreen)
+
+      return stack(
+        <Box flexDirection="row" alignItems="center" gap={2} width={width}>
+          <Button key="pq-mode" plain onPress={toggleDetails}>
+            <Text color={b.mode === 'off' ? 'inactive' : 'suggestion'}>●</Text> PQ {b.mode}
+          </Button>
+          {b.mode === 'off' ? (
+            <Text dimColor>{b.projectName || 'project'} paused</Text>
+          ) : (
+            <>
+              <Text bold color={scoreTone(b.overallScore)}>
+                {craftStr}
+              </Text>
+              <Text color={scoreTone(b.efficiencyScore)}>{effStr}</Text>
+              {cacheStr !== '' && <Text dimColor>{cacheStr}</Text>}
+              <Text color={healthTone(b.threadStatus)}>{ctxStr}</Text>
+              {aiStr !== '' && <Text dimColor>{aiStr}</Text>}
+              {turnsStr !== '' && <Text dimColor>{turnsStr}</Text>}
+            </>
+          )}
+          <Box flexGrow={1} />
+          <Button key="pq-score" plain label="Score" onPress={openScore} />
+          <Button key="pq-audit" plain label="Audit" onPress={openAudit} />
+          <Button key="pq-refresh" plain label="Refresh" onPress={refreshNow} />
+          <Button key="pq-details" plain label="Details" onPress={toggleDetails} />
+        </Box>,
+      )
+    }
+
+    const cols = buildBandCols(b)
+    const showHabits = b.mode === 'full'
+
+    let body: ReturnType<typeof Box>
+    if (b.mode === 'off') {
+      body = (
+        <Box flexDirection="column">
+          <Text dimColor>
+            PromptyQ paused for {b.projectName || 'this project'}. Click lite or full to enable tracking.
+          </Text>
+        </Box>
+      )
+    } else if (e.surface === 'desktop') {
+      const { Svg } = $.ui.resolve(e)
+      body = (
+        <Svg
+          source={buildBandSvg(cols, b.habits, showHabits)}
+          alt={cols.map(c => `${c.label} ${c.value}`).join(', ')}
+        />
+      )
+    } else {
+      const colW = width === undefined ? undefined : Math.max(10, Math.floor(width / cols.length) - 2)
+      body = (
+        <Box flexDirection="column">
+          <Text dimColor wrap="truncate-end">
+            {'─'.repeat(Math.max(20, e.props.bodyColumns ?? 72))}
+          </Text>
+          <Box flexDirection="row" gap={2}>
+            {cols.map(c => (
+              <Box
+                key={c.key}
+                flexDirection="column"
+                {...(colW === undefined ? { flexGrow: 1 } : { width: colW })}
+              >
+                <Text dimColor>{c.label}</Text>
+                <Text bold color={c.tone}>
+                  {c.value}
+                </Text>
+                <Text dimColor wrap="truncate-end">
+                  {c.sub}
+                </Text>
+              </Box>
+            ))}
+          </Box>
+          {showHabits && b.habits.length > 0 && (
+            <Box flexDirection="row" gap={2}>
+              {b.habits.slice(0, 5).map(h => (
+                <Text key={h.shortLabel} dimColor>
+                  {h.shortLabel}{' '}
+                  <Text bold color={scoreTone(h.score)}>
+                    {h.score !== null ? String(h.score) : '--'}
+                  </Text>
+                </Text>
+              ))}
+            </Box>
+          )}
+        </Box>
+      )
+    }
+
+    return stack(
+      <Box flexDirection="column" width={width} gap={e.surface === 'desktop' ? 1 : 0}>
+        <Box flexDirection="row" alignItems="center" gap={1}>
+          {BAND_MODES.map(m => (
+            <Button
+              key={`pq-mode-${m}`}
+              label={m}
+              {...(m === b.mode ? { variant: 'primary' as const } : { plain: true as const, dimColor: true })}
+              onPress={() => setMode(m)}
+            />
+          ))}
+          <Box flexGrow={1} />
+          <Button key="pq-score" plain label="Score" onPress={openScore} />
+          <Button key="pq-audit" plain label="Audit" onPress={openAudit} />
+          <Button key="pq-refresh" plain label="Refresh" onPress={refreshNow} />
+          <Button key="pq-app" plain label="App" onPress={openApp} />
+          <Button key="pq-compact" plain label="Compact" onPress={toggleDetails} />
+        </Box>
+        {body}
+      </Box>,
+    )
+  }).catch(($, e, next) => next(e))
+}
