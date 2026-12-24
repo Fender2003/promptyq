@@ -1,6 +1,4 @@
-import { describe, expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { describe, expect, mock, test } from 'claude-code/testing'
 
 import {
   EMPTY_BAND,
@@ -44,7 +42,6 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
       thread_status: 'watch',
       context_pct: 92,
       turns_to_green: 2.0,
-      next_focus: 'Name exact file and function',
       domain_gaps: 1,
       categories: [
         { label: 'Prompt Clarity', score: 57 },
@@ -67,7 +64,6 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
     expect(parsed?.habits?.length).toBe(5)
     expect(lowestHabit(parsed?.habits ?? [])?.shortLabel).toBe('Clarity')
 
-    // Full `pq score --json` shape with context_polluted override
     const liveRaw = JSON.stringify({
       project: { id: 'abc', name: 'demo' },
       coach_view: {
@@ -76,7 +72,6 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
         kv_cache_hit_pct: 95,
         waste_pct: 4,
         thread_health: { status: 'watch', context_polluted: true, avg_turns_to_green: 1.5, context_pct: 96 },
-        next_focus: { label: 'Run /compact' },
         categories: [{ label: 'Prompt Clarity', score: 85 }],
       },
       active_domains: [{ domain: 'api', gap_count: 2 }],
@@ -131,7 +126,7 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
     expect(svgLite).not.toContain('Security')
   })
 
-  test('normalizeMode, healthDisplay, healthTone and TSX transpilation check', () => {
+  test('normalizeMode, healthDisplay, and healthTone', () => {
     expect(normalizeMode('full')).toBe('full')
     expect(normalizeMode('lite')).toBe('lite')
     expect(normalizeMode('compact')).toBe('lite')
@@ -142,12 +137,46 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
     expect(healthTone('watch')).toBe('warning')
     expect(healthTone('polluted')).toBe('error')
     expect(healthTone('clean')).toBe('success')
+  })
 
-    // Verify register.tsx parses as valid TSX via Bun's transpiler
-    const transpiler = new Bun.Transpiler({ loader: 'tsx' })
-    const regSrc = readFileSync(resolve(import.meta.dir, '../hooks/band/register.tsx'), 'utf8')
-    const out = transpiler.transformSync(regSrc)
-    expect(out).toContain('AbovePrompt')
-    expect(out).toContain('buildBandSvg')
+  test('session.start hydrates local cache without blocking on pq subprocess', async ($, on) => {
+    mock.store(on)
+    on('env.get', (_$, e) => ({ value: e.name === 'HOME' ? '/home/u' : undefined }))
+    on('session.repo', () => ({ value: { root: '/repo/wayfarer' } }) as never)
+    on('session.id', () => ({ value: 's1' }))
+    const spawned: (readonly string[])[] = []
+    on('process.run', (_$, e) => {
+      spawned.push(e.argv)
+      return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
+    })
+    on('fs.read', (_$, e) => {
+      if (e.path.endsWith('projects.json')) {
+        return {
+          value: JSON.stringify({
+            projects: { p1: { id: 'p1', name: 'wayfarer', path: '/repo/wayfarer', enabled: true } },
+          }),
+        }
+      }
+      if (e.path.endsWith('/score_cache/p1.json')) {
+        return {
+          value: JSON.stringify({
+            project_name: 'wayfarer',
+            overall_score: 67,
+            efficiency_score: 70,
+            kv_cache_hit_pct: 100,
+            waste_pct: 2,
+            thread_status: 'watch',
+            context_pct: 92,
+            turns_to_green: 2.0,
+            categories: [{ label: 'Prompt Clarity', score: 57 }],
+            mastery: { assisted_pct: 59, indep_pct: null, survival_14d_pct: null },
+          }),
+        }
+      }
+      return { deny: 'missing' } as never
+    })
+    on('session.start', (_$, e) => ({ cwd: e.cwd }))
+    await $.session.start({ cwd: '/repo/wayfarer', surface: null } as never)
+    expect(spawned).toEqual([])
   })
 })
