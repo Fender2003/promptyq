@@ -107,7 +107,7 @@ pq tmux --install     # Add live `#(pq statusline --plain)` right into ~/.tmux.c
 ## Quick Start (macOS, Linux & Windows)
 
 ```bash
-# 1. Opt in a specific repository (imports last 7 days by default; pass --fresh to start from 0)
+# 1. Opt in a specific repository (imports last 14 days by default; pass --fresh to start from 0)
 cd ~/code/my-project
 pq enable
 
@@ -143,9 +143,9 @@ Full documentation with metric explanations and agent setup lives in **[DOCS.md]
 | Command | Description |
 | --- | --- |
 | `pq init [--server <url>] [--agents claude,codex,gemini]` | Install hooks, `/pq` + `/pq-bar` + `/pq-audit` commands, Claude `statusLine`, and save server URL |
-| `pq enable [path] [--fresh \| --import-history] [--json]` | Opt a repository into tracking (imports last 7 days by default; `--fresh` bookmarks at EOF) |
+| `pq enable [path] [--fresh \| --import-history] [--json]` | Opt a repository into tracking (imports last 14 days by default; `--fresh` bookmarks at EOF) |
 | `pq disable [path]` | Pause tracking for a repository |
-| `pq score [--project <id>] [--days 7] [--json]` | Display live Craft Score, Efficiency, 5 Core Habits, Project Mastery & Context Polluted alerts |
+| `pq score [--project <id>] [--days 14] [--json]` | Display live Craft Score, Efficiency, 5 Core Habits, Project Mastery & Context Polluted alerts |
 | `pq watch [--mode lite\|compact\|full] [--interval 4] [--once]` | Interactive cross-platform PonyTail split-pane HUD (`1/2/3/r/c/q`) for Claude Code, Codex CLI & Gemini CLI |
 | `pq bar [off\|lite\|compact\|full] [--json]` | Show or persist the live status bar mode in `~/.promptyq/config.json` (`0600`) |
 | `pq statusline [--mode ...] [--detail] [--plain] [--ansi]` | Fast (`<10ms`) local-cache status line for Claude Code & tmux |

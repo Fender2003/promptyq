@@ -1,7 +1,7 @@
 ---
 name: pq-audit
 description: Check current Context Polluted status, active domain gaps, and top engineering habit to improve via `pq score --json`.
-argument-hint: "[--days 7]"
+argument-hint: "[--days 14]"
 ---
 
 # PromptyQ Thread & Domain Audit (`/pq-audit`)

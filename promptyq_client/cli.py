@@ -841,7 +841,7 @@ def _refresh_score_cache(
     home_dir: str | Path | None = None,
     server_url: Optional[str] = None,
     timeout: float = 2.0,
-    days: int = 7,
+    days: int = 14,
 ) -> Optional[Dict[str, Any]]:
     """Best-effort fetch from ``/api/v3/me/mini`` to refresh local score cache; never raises."""
     pid = str(project_id or "").strip()
@@ -1121,7 +1121,7 @@ def _cmd_enable(args: argparse.Namespace, st: _Style) -> int:
 
     fresh = bool(getattr(args, "fresh", False))
     import_all = bool(getattr(args, "import_history", False)) and not fresh
-    history_mode = "fresh" if fresh else ("all" if import_all else "7d")
+    history_mode = "fresh" if fresh else ("all" if import_all else "14d")
 
     entry = enable_project(
         target_dir,
@@ -1178,7 +1178,7 @@ def _cmd_enable(args: argparse.Namespace, st: _Style) -> int:
                 spool=bm_spool,
                 flush=True,
                 bookmark_only=False,
-                max_age_days=None if import_all else 7,
+                max_age_days=None if import_all else 14,
                 project_id_filter=entry["id"],
                 home_dir=reg_home,
             )
@@ -1213,7 +1213,7 @@ def _cmd_enable(args: argparse.Namespace, st: _Style) -> int:
     if history_mode == "fresh":
         print(
             f"  History: fresh from now ({bookmarked_files} existing transcript file(s) bookmarked at EOF; "
-            "run without --fresh for 7-day import or --import-history for all)"
+            "run without --fresh for 14-day import or --import-history for all)"
         )
     elif history_mode == "all":
         if events_ingested > 0 or events_flushed > 0:
@@ -1225,7 +1225,7 @@ def _cmd_enable(args: argparse.Namespace, st: _Style) -> int:
             print("  History: import enabled (run `pq tail --once --flush` to ingest past transcripts)")
     else:
         print(
-            f"  History: imported last 7 days ({events_ingested} event(s) ingested, "
+            f"  History: imported last 14 days ({events_ingested} event(s) ingested, "
             f"{events_flushed} flushed, {bookmarked_files} older file(s) bookmarked; "
             "pass --fresh to start from 0 or --import-history for all)"
         )
@@ -1840,7 +1840,7 @@ def _format_score_report(data: Dict[str, Any], st: _Style, *, ascii_only: bool =
 
     prompts_total = int(coach.get("prompts_total") or 0)
     prompts_today = int(coach.get("prompts_today") or 0)
-    window_days = int(coach.get("window_days") or 7)
+    window_days = int(coach.get("window_days") or 14)
     prompt_word = "prompt" if prompts_total == 1 else "prompts"
     prompt_summary = f"{prompts_total} {prompt_word} ({window_days}d"
     if prompts_today > 0:
@@ -2002,7 +2002,7 @@ def _cmd_score(args: argparse.Namespace, st: _Style) -> int:
         if git_root or is_project_enabled(proj["id"], cwd=target_dir, home_dir=home_dir):
             project_id = proj["id"]
 
-    days = max(1, min(90, int(args.days or 7)))
+    days = max(1, min(90, int(args.days or 14)))
     params: Dict[str, Any] = {"days": days}
     if project_id:
         params["project_id"] = project_id
@@ -2208,7 +2208,7 @@ def _fetch_watch_snapshot(
     project_name: str,
     server_url: Optional[str],
     home_dir: Optional[Path],
-    days: int = 7,
+    days: int = 14,
     timeout: float = 3.0,
 ) -> Tuple[Dict[str, Any], str, Optional[str]]:
     """Fetch live score payload for `pq watch`, falling back seamlessly to local cache."""
@@ -2544,7 +2544,7 @@ def _cmd_watch(args: argparse.Namespace, _st: _Style) -> int:
         mode = "compact"
 
     interval = max(1.0, float(getattr(args, "interval", 4.0) or 4.0))
-    days = max(1, min(90, int(getattr(args, "days", 7) or 7)))
+    days = max(1, min(90, int(getattr(args, "days", 14) or 14)))
     once = bool(getattr(args, "once", False))
     plain = bool(getattr(args, "plain", False))
     use_color = (not plain) and (not bool(os.environ.get("NO_COLOR"))) and (once or sys.stdout.isatty())
@@ -3263,18 +3263,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_login.set_defaults(handler=_cmd_login)
 
     # pq enable
-    p_en = sub.add_parser("enable", help="Opt a repository into PromptyQ tracking (imports last 7 days by default).")
+    p_en = sub.add_parser("enable", help="Opt a repository into PromptyQ tracking (imports last 14 days by default).")
     p_en.add_argument("path", nargs="?", default=None, help="Repository path (default: current directory).")
     hist_grp = p_en.add_mutually_exclusive_group()
     hist_grp.add_argument(
         "--fresh",
         action="store_true",
-        help="Bookmark existing transcripts at EOF to start from 0 today (skip 7-day auto-import).",
+        help="Bookmark existing transcripts at EOF to start from 0 today (skip 14-day auto-import).",
     )
     hist_grp.add_argument(
         "--import-history",
         action="store_true",
-        help="Import ALL historical transcripts for this repository (instead of last 7 days).",
+        help="Import ALL historical transcripts for this repository (instead of last 14 days).",
     )
     p_en.add_argument("--marker", action="store_true", help="Also write .promptyq/enabled marker inside the repo.")
     p_en.add_argument("--home-dir", default=None, help="Override home directory.")
@@ -3350,7 +3350,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_watch.add_argument("--interval", type=float, default=4.0, help="Refresh interval in seconds (default: 4).")
     p_watch.add_argument("--project", "-p", default=None, help="Project ID (default: current git repo or active project).")
     p_watch.add_argument("--project-dir", default=None, help="Project directory (default: current directory).")
-    p_watch.add_argument("--days", type=int, default=7, help="Rolling evaluation window in days (1-90, default: 7).")
+    p_watch.add_argument("--days", type=int, default=14, help="Rolling evaluation window in days (1-90, default: 14).")
     p_watch.add_argument("--server", default=None, help="Override server URL.")
     p_watch.add_argument("--home-dir", default=None, help="Override home directory.")
     p_watch.add_argument("--once", action="store_true", help="Render a single frame and exit 0.")
@@ -3423,7 +3423,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_sc.add_argument("--project", "-p", default=None, help="Project ID (default: current git repo or active project).")
     p_sc.add_argument("--project-dir", default=None, help="Directory to resolve git project identity from.")
-    p_sc.add_argument("--days", type=int, default=7, help="Rolling evaluation window in days (1-90, default: 7).")
+    p_sc.add_argument("--days", type=int, default=14, help="Rolling evaluation window in days (1-90, default: 14).")
     p_sc.add_argument("--server", default=None, help="Override server URL.")
     p_sc.add_argument("--home-dir", default=None, help="Override home directory.")
     p_sc.add_argument(
