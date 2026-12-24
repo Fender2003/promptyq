@@ -1269,32 +1269,32 @@ def test_pq_enable_auto_imports_7d_vs_fresh_and_all_history(
         lambda url, timeout=2.0, token=None: (0, None, "connection refused"),
     )
 
-    # 1) Default `pq enable --json` -> 7d mode: ingests recent, bookmarks 20d old, attempts flush without crashing
-    home_7d, repo_7d, recent_7d, old_7d = _setup_case("7d")
-    rc_7d = cli.main(["enable", str(repo_7d), "--home-dir", str(home_7d), "--json"])
-    assert rc_7d == 0
-    out_7d = json.loads(capsys.readouterr().out)
-    assert out_7d["history_mode"] == "7d"
-    assert out_7d["import_history"] is False
-    assert out_7d["events_ingested"] > 0
-    assert out_7d["bookmarked_files"] == 1
-    assert out_7d["events_flushed"] == 0
+    # 1) Default `pq enable --json` -> 14d mode: ingests recent, bookmarks 20d old, attempts flush without crashing
+    home_14d, repo_14d, recent_14d, old_14d = _setup_case("14d")
+    rc_14d = cli.main(["enable", str(repo_14d), "--home-dir", str(home_14d), "--json"])
+    assert rc_14d == 0
+    out_14d = json.loads(capsys.readouterr().out)
+    assert out_14d["history_mode"] == "14d"
+    assert out_14d["import_history"] is False
+    assert out_14d["events_ingested"] > 0
+    assert out_14d["bookmarked_files"] == 1
+    assert out_14d["events_flushed"] == 0
     assert len(flush_attempts) == 1
 
-    spool_7d = SpoolDB(home_7d / ".promptyq" / "spool.sqlite3")
-    events_7d = spool_7d.fetch_events(limit=100)
-    dumped_7d = json.dumps(events_7d)
-    assert "recent-sess-7d" in dumped_7d
-    assert "old-sess-7d" not in dumped_7d
-    assert "Ancient 20d prompt" not in dumped_7d
+    spool_14d = SpoolDB(home_14d / ".promptyq" / "spool.sqlite3")
+    events_14d = spool_14d.fetch_events(limit=100)
+    dumped_14d = json.dumps(events_14d)
+    assert "recent-sess-14d" in dumped_14d
+    assert "old-sess-14d" not in dumped_14d
+    assert "Ancient 20d prompt" not in dumped_14d
 
-    odb_7d = TailerOffsetDB(home_7d / ".promptyq" / "tailer_offsets.sqlite3")
-    old_cp_7d = odb_7d.get_checkpoint(old_7d)
-    assert old_cp_7d is not None
-    assert int(old_cp_7d["byte_offset"]) == old_7d.stat().st_size
-    recent_cp_7d = odb_7d.get_checkpoint(recent_7d)
-    assert recent_cp_7d is not None
-    assert int(recent_cp_7d["byte_offset"]) == recent_7d.stat().st_size
+    odb_14d = TailerOffsetDB(home_14d / ".promptyq" / "tailer_offsets.sqlite3")
+    old_cp_14d = odb_14d.get_checkpoint(old_14d)
+    assert old_cp_14d is not None
+    assert int(old_cp_14d["byte_offset"]) == old_14d.stat().st_size
+    recent_cp_14d = odb_14d.get_checkpoint(recent_14d)
+    assert recent_cp_14d is not None
+    assert int(recent_cp_14d["byte_offset"]) == recent_14d.stat().st_size
 
     # 2) `pq enable --fresh --json` -> 0 events ingested, both files bookmarked at EOF
     flush_attempts.clear()
@@ -2304,7 +2304,7 @@ def test_macos_mini_auto_remote_tail_sync_and_install_sh_flush(tmp_path: Path) -
     calls_with_projects = _run_install_case("with_projects_nonfatal", with_projects_json=True, fail_tail=True)
     assert len(calls_with_projects) == 2, calls_with_projects
     assert calls_with_projects[0].startswith("init "), calls_with_projects
-    assert calls_with_projects[1] == "tail --once --flush --max-age-days 7", calls_with_projects
+    assert calls_with_projects[1] == "tail --once --flush --max-age-days 14", calls_with_projects
 
     calls_without_projects = _run_install_case("without_projects", with_projects_json=False, fail_tail=False)
     assert len(calls_without_projects) == 1, calls_without_projects

@@ -37,7 +37,7 @@ PromptyQ enforces **strict per-repository opt-in**. No repository is tracked unt
 
 ```bash
 cd ~/code/my-project
-pq enable          # Opts in & imports the last 7 days of local transcripts
+pq enable          # Opts in & imports the last 14 days of local transcripts
 pq score           # View live Craft Score, Efficiency, 5 Core Habits & Project Mastery
 ```
 
@@ -169,9 +169,9 @@ Your rolling **Craft Score** synthesizes five observable engineering habits from
 | Command | Description |
 | --- | --- |
 | `pq init [--server <url>] [--local] [--agents claude,codex,gemini]` | Install hooks, `/pq` + `/pq-bar` + `/pq-audit` commands, Claude `statusLine`, save server URL, and provision zero-signup anonymous auth |
-| `pq enable [path] [--fresh \| --import-history] [--json]` | Opt a repository into tracking (imports last 7 days by default; `--fresh` bookmarks at EOF) |
+| `pq enable [path] [--fresh \| --import-history] [--json]` | Opt a repository into tracking (imports last 14 days by default; `--fresh` bookmarks at EOF) |
 | `pq disable [path]` | Pause tracking for a repository |
-| `pq score [--project <id>] [--days 7] [--json]` | Print live Craft Score, Efficiency, 5 Core Habits, Project Mastery, Active Domains, and Context Polluted alerts |
+| `pq score [--project <id>] [--days 14] [--json]` | Print live Craft Score, Efficiency, 5 Core Habits, Project Mastery, Active Domains, and Context Polluted alerts |
 | `pq watch [--mode lite\|compact\|full] [--interval 4] [--once]` | Launch the interactive cross-platform PonyTail split-pane HUD (`1/2/3/r/c/q`) |
 | `pq bar [off\|lite\|compact\|full] [--json]` | Show or persist the live status bar mode in `~/.promptyq/config.json` (`0600`) |
 | `pq statusline [--mode ...] [--detail] [--plain] [--ansi]` | Fast (`<10ms`), zero-blocking local-cache status line for Claude Code & tmux |

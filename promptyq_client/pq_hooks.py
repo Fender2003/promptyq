@@ -1551,7 +1551,7 @@ def _render_claude_pq_audit_command(pq_cmd: str) -> str:
     return (
         "---\n"
         "description: Audit Context Polluted status, active domain gaps, and top engineering habit to improve\n"
-        'argument-hint: "[--days 7]"\n'
+        'argument-hint: "[--days 14]"\n'
         "---\n\n"
         f"{_SKILL_MARKER_HTML}\n"
         "# PromptyQ Thread & Domain Audit (`/pq-audit`)\n\n"
