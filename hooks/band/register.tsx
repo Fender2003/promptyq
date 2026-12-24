@@ -119,6 +119,18 @@ async function syncBand($: EngineInterface, forceFetch = false): Promise<Prompty
 const runSkill = ($: EngineInterface, command: string, args = '') =>
   $.command.run({ command, args }).catch(() => {})
 
+async function hydrateAndMaybeFetch(
+  $: EngineInterface,
+  queueRefresh: (fn: () => Promise<void>) => Promise<void>,
+): Promise<void> {
+  const state = await syncBand($, false)
+  if (state.enabled && !state.hasData && state.mode !== 'off') {
+    queueRefresh(async () => {
+      await syncBand($, true)
+    })
+  }
+}
+
 export const register: Register = on => {
   let pendingRefresh = Promise.resolve()
   const queueRefresh = (fn: () => Promise<void>) => {
@@ -126,17 +138,8 @@ export const register: Register = on => {
     return pendingRefresh
   }
 
-  const hydrateAndMaybeFetch = async ($: EngineInterface) => {
-    const state = await syncBand($, false)
-    if (state.enabled && !state.hasData && state.mode !== 'off') {
-      queueRefresh(async () => {
-        await syncBand($, true)
-      })
-    }
-  }
-
   on('session.start', async ($, e, next) => {
-    await hydrateAndMaybeFetch($).catch(() => {})
+    await hydrateAndMaybeFetch($, queueRefresh).catch(() => {})
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -145,7 +148,7 @@ export const register: Register = on => {
     const result = await next(e)
     const after = await $.session.id().catch(() => '')
     if (after !== prev) {
-      await hydrateAndMaybeFetch($).catch(() => {})
+      await hydrateAndMaybeFetch($, queueRefresh).catch(() => {})
     }
     return result
   }).catch(($, e, next) => next(e))
@@ -176,7 +179,7 @@ export const register: Register = on => {
       await $.store.set('mode', mode).catch(() => {})
 
       if (mode === 'off') {
-        await update($, band, cur => ({ ...cur, mode: 'off', enabled: false }))
+        await update($, band, cur => ({ ...cur, mode: 'off' as const, enabled: false }))
         if (root) {
           await $.process.run([pqBin, 'disable', root]).catch(() => undefined)
         }
@@ -245,16 +248,16 @@ export const register: Register = on => {
           {b.mode === 'off' ? (
             <Text dimColor>{b.projectName || 'project'} paused</Text>
           ) : (
-            <>
+            <Box flexDirection="row" alignItems="center" gap={2}>
               <Text bold color={scoreTone(b.overallScore)}>
                 {craftStr}
               </Text>
               <Text color={scoreTone(b.efficiencyScore)}>{effStr}</Text>
-              {cacheStr !== '' && <Text dimColor>{cacheStr}</Text>}
+              {cacheStr !== '' ? <Text dimColor>{cacheStr}</Text> : undefined}
               <Text color={healthTone(b.threadStatus)}>{ctxStr}</Text>
-              {aiStr !== '' && <Text dimColor>{aiStr}</Text>}
-              {turnsStr !== '' && <Text dimColor>{turnsStr}</Text>}
-            </>
+              {aiStr !== '' ? <Text dimColor>{aiStr}</Text> : undefined}
+              {turnsStr !== '' ? <Text dimColor>{turnsStr}</Text> : undefined}
+            </Box>
           )}
           <Box flexGrow={1} />
           <Button key="pq-score" plain label="Score" onPress={openScore} />

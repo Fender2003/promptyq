@@ -2313,8 +2313,8 @@ def test_macos_mini_auto_remote_tail_sync_and_install_sh_flush(tmp_path: Path) -
     assert len(calls_without_projects) == 1, calls_without_projects
     assert calls_without_projects[0].startswith("init "), calls_without_projects
 
-    # 3) Version 3.3.6 matches __version__ across all client manifests & macOS sources
-    assert __version__ == "3.3.6"
+    # 3) Version 3.3.7 matches __version__ across all client manifests & macOS sources
+    assert __version__ == "3.3.7"
 
     plist_data = plistlib.loads((repo_root / "macos-mini" / "Info.plist").read_bytes())
     assert plist_data["CFBundleShortVersionString"] == __version__

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "promptyq-client"
-version = "3.3.6"
+version = "3.3.7"
 description = "Open-source thin client for PromptyQ: local Claude Code / Codex / Gemini hooks, transcript tailer, secret redactor, pq-run output distiller, macOS Mini drawer, and VS Code extension."
 readme = "README.md"
 license = "MIT"
