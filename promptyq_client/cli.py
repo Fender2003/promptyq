@@ -745,11 +745,24 @@ def _extract_score_cache_summary(payload: Dict[str, Any]) -> Dict[str, Any]:
     else:
         raw_status = th.get("status") if "status" in th else payload.get("thread_status")
         thread_status = _strip_control_chars(raw_status).lower()[:32] if raw_status else ""
+    context_polluted = bool(th.get("context_polluted")) or thread_status == "polluted"
+
+    raw_ctx_pct = th.get("context_pct") if "context_pct" in th else payload.get("context_pct")
+    context_pct = _opt_score_int(raw_ctx_pct)
 
     raw_turns = th.get("avg_turns_to_green")
     if raw_turns is None:
         raw_turns = payload.get("turns_to_green")
     turns_to_green = _opt_score_float(raw_turns)
+
+    domain_gaps = _opt_score_int(payload.get("domain_gaps")) or 0
+    raw_domains = payload.get("active_domains")
+    if isinstance(raw_domains, list):
+        domain_gaps = sum(
+            max(0, _opt_score_int(d.get("gap_count")) or 0)
+            for d in raw_domains
+            if isinstance(d, dict)
+        )
 
     raw_cats = coach.get("categories") if isinstance(coach.get("categories"), list) else payload.get("categories")
     categories: List[Dict[str, Any]] = []
@@ -780,7 +793,10 @@ def _extract_score_cache_summary(payload: Dict[str, Any]) -> Dict[str, Any]:
         "kv_cache_hit_pct": kv_cache_hit_pct,
         "waste_pct": waste_pct,
         "thread_status": thread_status,
+        "context_polluted": context_polluted,
+        "context_pct": context_pct,
         "turns_to_green": turns_to_green,
+        "domain_gaps": domain_gaps,
         "categories": categories,
         "mastery": mastery,
         "updated_at": round(time.time(), 3),
@@ -1407,7 +1423,7 @@ def _format_statusline_from_cache(
         health_lite_plain = "[!] /compact" if ascii_only else "⚠ /compact"
         health_styled = st.rose(health_plain)
         health_lite_styled = st.rose(health_lite_plain)
-    elif status == "drifting":
+    elif status in ("drifting", "watch"):
         health_plain = "[!] drifting" if ascii_only else "⚠ drifting"
         health_lite_plain = "[!] drift" if ascii_only else "⚠ drift"
         health_styled = st.yellow(health_plain)
@@ -1553,15 +1569,90 @@ def _render_statusline_text(
     return _ascii_safe_text(line) if use_ascii else line
 
 
+def _read_statusline_stdin_context(deadline_sec: float = 0.04) -> Dict[str, Any]:
+    """Read optional Claude Code statusLine JSON payload from stdin without ever blocking."""
+    try:
+        if sys.stdin is None or sys.stdin.isatty():
+            return {}
+        max_bytes = 65536
+        raw_bytes = b""
+
+        if os.name == "posix":
+            import select
+
+            fd = sys.stdin.fileno()
+            end_at = time.monotonic() + max(0.005, float(deadline_sec))
+            chunks: List[bytes] = []
+            total = 0
+            while total < max_bytes:
+                rem = end_at - time.monotonic()
+                if rem <= 0:
+                    break
+                ready, _, _ = select.select([fd], [], [], min(rem, 0.02))
+                if not ready:
+                    break
+                chunk = os.read(fd, min(4096, max_bytes - total))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+                # Stop immediately once a complete JSON object has arrived on an unclosed pipe.
+                candidate = b"".join(chunks).strip()
+                if candidate.startswith(b"{") and candidate.endswith(b"}"):
+                    try:
+                        parsed_early = json.loads(candidate.decode("utf-8", errors="replace"))
+                        if isinstance(parsed_early, dict):
+                            return parsed_early
+                    except Exception:
+                        pass
+            raw_bytes = b"".join(chunks)
+        elif os.name == "nt":
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            handle = kernel32.GetStdHandle(-10)  # STD_INPUT_HANDLE
+            if not handle or handle == -1:
+                return {}
+            file_type = kernel32.GetFileType(handle) & 0x7FFF
+            if file_type == 3:  # FILE_TYPE_PIPE
+                avail = ctypes.c_uint32(0)
+                ok = kernel32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(avail), None)
+                if not ok or avail.value == 0:
+                    return {}
+                raw_bytes = os.read(sys.stdin.fileno(), min(int(avail.value), max_bytes))
+            elif file_type == 1:  # FILE_TYPE_DISK
+                raw_bytes = os.read(sys.stdin.fileno(), max_bytes)
+            else:
+                return {}
+        else:
+            return {}
+
+        if not raw_bytes or not raw_bytes.strip():
+            return {}
+        parsed = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
 def _cmd_statusline(args: argparse.Namespace, _st: _Style) -> int:
     home_dir = Path(args.home_dir).expanduser() if getattr(args, "home_dir", None) else None
+    stdin_ctx = _read_statusline_stdin_context()
+    project_dir = getattr(args, "project_dir", None)
+    if not project_dir and stdin_ctx:
+        ws = stdin_ctx.get("workspace")
+        if isinstance(ws, dict) and isinstance(ws.get("current_dir"), str) and ws["current_dir"].strip():
+            project_dir = ws["current_dir"].strip()
+        elif isinstance(stdin_ctx.get("cwd"), str) and stdin_ctx["cwd"].strip():
+            project_dir = stdin_ctx["cwd"].strip()
+    is_claude_pipe = bool(stdin_ctx and any(k in stdin_ctx for k in ("workspace", "cwd", "model", "context_window", "session_id")))
     use_color = (
         (not bool(getattr(args, "plain", False)))
         and (not bool(os.environ.get("NO_COLOR")))
-        and (bool(getattr(args, "ansi", False)) or sys.stdout.isatty())
+        and (bool(getattr(args, "ansi", False)) or sys.stdout.isatty() or is_claude_pipe)
     )
     rendered = _render_statusline_text(
-        project_dir=getattr(args, "project_dir", None),
+        project_dir=project_dir,
         home_dir=home_dir,
         mode=getattr(args, "mode", None),
         detail=bool(getattr(args, "detail", False)),
@@ -2360,7 +2451,7 @@ def _render_watch_frame(
 
     th_status = str(th.get("status") or "").strip().lower()
     is_polluted = th_status == "polluted" or bool(th.get("context_polluted"))
-    is_drifting = (not is_polluted) and th_status == "drifting"
+    is_drifting = (not is_polluted) and th_status in ("drifting", "watch")
 
     def _paint(val: Optional[int], txt: str) -> str:
         if val is None:

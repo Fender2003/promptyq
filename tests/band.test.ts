@@ -1,0 +1,153 @@
+import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
+import {
+  EMPTY_BAND,
+  buildBandCols,
+  buildBandSvg,
+  healthDisplay,
+  healthTone,
+  lowestHabit,
+  normalizeMode,
+  parseScorePayload,
+  resolveProjectFromRegistry,
+} from '../hooks/band/metrics'
+
+describe('PromptyQ AbovePrompt Band helpers', () => {
+  test('resolveProjectFromRegistry uses longest path prefix and handles slashes', () => {
+    const reg = JSON.stringify({
+      projects: {
+        root: { id: 'root1', name: '/', path: '/', enabled: false },
+        parent: { id: 'p1', name: 'workspace', path: '/Users/dhruv/work', enabled: false },
+        child: { id: 'p2', name: 'wayfarer', path: '/Users/dhruv/work/wayfarer', enabled: true },
+      },
+    })
+    const hit = resolveProjectFromRegistry(reg, '/Users/dhruv/work/wayfarer/src/app')
+    expect(hit).toEqual({
+      id: 'p2',
+      name: 'wayfarer',
+      path: '/Users/dhruv/work/wayfarer',
+      enabled: true,
+    })
+    expect(resolveProjectFromRegistry(reg, '/Users/dhruv/other')).toBeNull()
+    expect(resolveProjectFromRegistry('{bad json', '/Users/dhruv/work')).toBeNull()
+  })
+
+  test('parseScorePayload reads both score_cache and full pq score --json payloads', () => {
+    const cacheRaw = JSON.stringify({
+      project_name: 'wayfarer',
+      overall_score: 67,
+      efficiency_score: 70,
+      kv_cache_hit_pct: 100,
+      waste_pct: 2,
+      thread_status: 'watch',
+      context_pct: 92,
+      turns_to_green: 2.0,
+      next_focus: 'Name exact file and function',
+      domain_gaps: 1,
+      categories: [
+        { label: 'Prompt Clarity', score: 57 },
+        { label: 'Plan & Scope', score: 72 },
+        { label: 'Testing & Debug', score: 77 },
+        { label: 'Security & Quality', score: 76 },
+        { label: 'Token & Context', score: 70 },
+      ],
+      mastery: { assisted_pct: 59, indep_pct: null, survival_14d_pct: null },
+    })
+    const parsed = parseScorePayload(cacheRaw)
+    expect(parsed).not.toBeNull()
+    expect(parsed?.overallScore).toBe(67)
+    expect(parsed?.efficiencyScore).toBe(70)
+    expect(parsed?.kvCacheHitPct).toBe(100)
+    expect(parsed?.wastePct).toBe(2)
+    expect(parsed?.threadStatus).toBe('watch')
+    expect(parsed?.contextPct).toBe(92)
+    expect(parsed?.domainGaps).toBe(1)
+    expect(parsed?.habits?.length).toBe(5)
+    expect(lowestHabit(parsed?.habits ?? [])?.shortLabel).toBe('Clarity')
+
+    // Full `pq score --json` shape with context_polluted override
+    const liveRaw = JSON.stringify({
+      project: { id: 'abc', name: 'demo' },
+      coach_view: {
+        overall_score: 84,
+        efficiency_score: 88,
+        kv_cache_hit_pct: 95,
+        waste_pct: 4,
+        thread_health: { status: 'watch', context_polluted: true, avg_turns_to_green: 1.5, context_pct: 96 },
+        next_focus: { label: 'Run /compact' },
+        categories: [{ label: 'Prompt Clarity', score: 85 }],
+      },
+      active_domains: [{ domain: 'api', gap_count: 2 }],
+      mastery: { assisted_pct: 70, indep_pct: 45, survival_14d_pct: 82 },
+    })
+    const live = parseScorePayload(liveRaw)
+    expect(live?.threadStatus).toBe('polluted')
+    expect(live?.domainGaps).toBe(2)
+    expect(live?.mastery).toEqual({ assistedPct: 70, soloPct: 45, survival14dPct: 82 })
+  })
+
+  test('buildBandCols and buildBandSvg render 4 KPI columns + 5 habits and escape XML safely', () => {
+    const state = {
+      ...EMPTY_BAND,
+      mode: 'full' as const,
+      enabled: true,
+      hasData: true,
+      projectName: 'way<farer>&"x"',
+      overallScore: 67,
+      efficiencyScore: 70,
+      kvCacheHitPct: 100,
+      wastePct: 2,
+      threadStatus: 'watch',
+      contextPct: 92,
+      turnsToGreen: 2.0,
+      habits: [
+        { label: 'Prompt Clarity', shortLabel: 'Clarity', score: 57 },
+        { label: 'Plan & Scope', shortLabel: 'Plan', score: 72 },
+        { label: 'Testing & Debug', shortLabel: 'Testing', score: 77 },
+        { label: 'Security & Quality', shortLabel: 'Security', score: 76 },
+        { label: 'Token & Context', shortLabel: 'Context', score: 70 },
+      ],
+      mastery: { assistedPct: 59, soloPct: 48, survival14dPct: 81 },
+    }
+    const cols = buildBandCols(state)
+    expect(cols.map(c => c.key)).toEqual(['craft', 'efficiency', 'context', 'mastery'])
+    expect(cols[0]?.value).toBe('67/100')
+    expect(cols[0]?.sub).toBe('lowest: Clarity 57')
+    expect(cols[1]?.sub).toBe('100% cache · 2% waste')
+    expect(cols[2]?.value).toBe('watch')
+    expect(cols[2]?.tone).toBe('warning')
+    expect(cols[3]?.value).toBe('59% AI')
+
+    const svgFull = buildBandSvg(cols, state.habits, true)
+    expect(svgFull).toContain('height="96"')
+    expect(svgFull).toContain('Clarity')
+    expect(svgFull).toContain('Security')
+    expect(svgFull).not.toContain('<farer>')
+
+    const svgLite = buildBandSvg(cols, state.habits, false)
+    expect(svgLite).toContain('height="66"')
+    expect(svgLite).not.toContain('Security')
+  })
+
+  test('normalizeMode, healthDisplay, healthTone and TSX transpilation check', () => {
+    expect(normalizeMode('full')).toBe('full')
+    expect(normalizeMode('lite')).toBe('lite')
+    expect(normalizeMode('compact')).toBe('lite')
+    expect(normalizeMode('off')).toBe('off')
+    expect(normalizeMode('unknown', 'full')).toBe('full')
+
+    expect(healthDisplay('watch')).toBe('watch')
+    expect(healthTone('watch')).toBe('warning')
+    expect(healthTone('polluted')).toBe('error')
+    expect(healthTone('clean')).toBe('success')
+
+    // Verify register.tsx parses as valid TSX via Bun's transpiler
+    const transpiler = new Bun.Transpiler({ loader: 'tsx' })
+    const regSrc = readFileSync(resolve(import.meta.dir, '../hooks/band/register.tsx'), 'utf8')
+    const out = transpiler.transformSync(regSrc)
+    expect(out).toContain('AbovePrompt')
+    expect(out).toContain('buildBandSvg')
+  })
+})

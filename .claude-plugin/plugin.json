@@ -1,7 +1,7 @@
 {
   "name": "promptyq",
-  "version": "3.3.5",
-  "description": "Live Craft Score, Efficiency, 5 Core Habits, Project Mastery, and Context Polluted alerts directly inside Claude Code via statusLine, /pq skills, and privacy-preserving local hooks.",
+  "version": "3.3.6",
+  "description": "Live Craft Score, Efficiency, 5 Core Habits, Project Mastery, and Context Health directly inside Claude Desktop and Claude Code via the AbovePrompt Band, statusLine, /pq skills, and privacy-preserving local hooks.",
   "author": {
     "name": "Dhruv Thakkar",
     "email": "thakkardhruv033@gmail.com"
@@ -18,5 +18,9 @@
     "context-health",
     "developer-tools"
   ],
-  "skills": "./skills/"
+  "skills": "./skills/",
+  "hooks": [
+    "./hooks/claude-band.json"
+  ],
+  "types": "./hooks/band/types.d.ts"
 }
