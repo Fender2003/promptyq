@@ -246,9 +246,13 @@ export const register: Register = on => {
     if (e.surface === 'desktop') {
       const { Svg } = $.ui.resolve(e)
       const isOff = b.mode === 'off'
+      const capuOpts = {
+        alert: b.threadStatus === 'polluted',
+        celebratory: (b.overallScore ?? 0) >= 80,
+      }
       capuRail = (
         <Svg
-          source={buildCapuRailSvg(b.capuSpot, b.capuPrevSpot, b.capuTick, isOff)}
+          source={buildCapuRailSvg(b.capuSpot, b.capuPrevSpot, b.capuTick, isOff, 720, capuOpts)}
           alt={capuAltText(b.capuSpot, isOff)}
         />
       )
@@ -334,7 +338,7 @@ export const register: Register = on => {
               </Box>
             ))}
           </Box>
-          {b.habits.length > 0 && (
+          {b.habits.length > 0 ? (
             <Box flexDirection="row" gap={2}>
               {b.habits.slice(0, 5).map(h => (
                 <Text key={h.shortLabel} dimColor>
@@ -345,7 +349,7 @@ export const register: Register = on => {
                 </Text>
               ))}
             </Box>
-          )}
+          ) : undefined}
         </Box>
       )
     }
