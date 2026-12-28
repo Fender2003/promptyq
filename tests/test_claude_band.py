@@ -236,3 +236,55 @@ def test_statusline_stdin_never_blocks_on_unclosed_pipe_and_watch_renders_watch_
     )
     assert "⚠ drifting" in frame
     assert "✓ clean" not in frame
+
+
+def test_pq_enable_async_backfill_resets_nested_subfolder_offsets(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    repo = tmp_path / "rl-project"
+    sub = repo / "rl-project"
+    sub.mkdir(parents=True)
+
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PROMPTYQ_HOME", str(home / ".promptyq"))
+
+    offsets_db_path = home / ".promptyq" / "tailer_offsets.sqlite3"
+    odb = TailerOffsetDB(offsets_db_path)
+    nested_transcript = tmp_path / "nested.jsonl"
+    nested_transcript.write_text("{}\n", encoding="utf-8")
+    odb.save_checkpoint(
+        nested_transcript,
+        agent="claude",
+        inode=1234,
+        byte_offset=500,
+        file_size=500,
+        mtime_ns=1,
+        state={"project_id": "different_nested_pid", "cwd": str(sub), "session_id": "s-nested"},
+    )
+    assert odb.get_checkpoint(nested_transcript) is not None
+
+    rc = cli.main([
+        "enable",
+        str(repo),
+        "--async-backfill",
+        "--home-dir",
+        str(home),
+        "--offsets-db",
+        str(offsets_db_path),
+        "--json",
+    ])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["backfill_deferred"] is True
+    assert out["reset_files"] == 1
+    assert out["events_ingested"] == 0
+    assert odb.get_checkpoint(nested_transcript) is None
+
+    swift_src = (REPO_ROOT / "macos-mini" / "Sources" / "main.swift").read_text(encoding="utf-8")
+    assert '"--async-backfill"' in swift_src
+    assert "onLocalTailSynced" in swift_src
+    assert 'case "syncRemoteTracking":' in swift_src

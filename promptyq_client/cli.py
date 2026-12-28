@@ -1137,6 +1137,7 @@ def _cmd_enable(args: argparse.Namespace, st: _Style) -> int:
 
     fresh = bool(getattr(args, "fresh", False))
     import_all = bool(getattr(args, "import_history", False)) and not fresh
+    async_backfill = bool(getattr(args, "async_backfill", False)) and not fresh
     history_mode = "fresh" if fresh else ("all" if import_all else "14d")
 
     entry = enable_project(
@@ -1184,35 +1185,37 @@ def _cmd_enable(args: argparse.Namespace, st: _Style) -> int:
         except Exception:
             bookmarked_files = 0
     else:
-        reset_files = odb.reset_project_offsets(entry["id"])
-        try:
-            res = tail_once(
-                claude_dir=claude_dir,
-                codex_dir=codex_dir,
-                gemini_dir=gemini_dir,
-                offset_db=odb,
-                spool=bm_spool,
-                flush=True,
-                bookmark_only=False,
-                max_age_days=None if import_all else 14,
-                project_id_filter=entry["id"],
-                home_dir=reg_home,
-            )
-            bookmarked_files = res.files_bookmarked
-            events_ingested = res.events_emitted
-            events_flushed = res.events_flushed
-        except Exception:
-            pass
-        try:
-            _refresh_score_cache(entry["id"], home_dir=reg_home, timeout=2.0)
-        except Exception:
-            pass
+        reset_files = odb.reset_project_offsets(entry["id"], folder_path=entry["path"])
+        if not async_backfill:
+            try:
+                res = tail_once(
+                    claude_dir=claude_dir,
+                    codex_dir=codex_dir,
+                    gemini_dir=gemini_dir,
+                    offset_db=odb,
+                    spool=bm_spool,
+                    flush=True,
+                    bookmark_only=False,
+                    max_age_days=None if import_all else 14,
+                    project_id_filter=entry["id"],
+                    home_dir=reg_home,
+                )
+                bookmarked_files = res.files_bookmarked
+                events_ingested = res.events_emitted
+                events_flushed = res.events_flushed
+            except Exception:
+                pass
+            try:
+                _refresh_score_cache(entry["id"], home_dir=reg_home, timeout=2.0)
+            except Exception:
+                pass
 
     payload = {
         "action": "enable",
         "project": entry,
         "import_history": import_all,
         "history_mode": history_mode,
+        "backfill_deferred": async_backfill,
         "bookmarked_files": bookmarked_files,
         "reset_files": reset_files,
         "events_ingested": events_ingested,
@@ -3366,6 +3369,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--import-history",
         action="store_true",
         help="Import ALL historical transcripts for this repository (instead of last 14 days).",
+    )
+    p_en.add_argument(
+        "--async-backfill",
+        action="store_true",
+        help="Register project and reset offsets immediately without blocking on transcript backfill/flush.",
     )
     p_en.add_argument("--marker", action="store_true", help="Also write .promptyq/enabled marker inside the repo.")
     p_en.add_argument("--home-dir", default=None, help="Override home directory.")
