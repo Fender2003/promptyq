@@ -1,6 +1,14 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 
-import { CAPU_SPOTS, buildCapuRailSvg, capuAltText, nextCapuSpot, normalizeCapuSpot } from '../hooks/band/capu'
+import {
+  CAPU_ACTIONS,
+  CAPU_SPOTS,
+  buildCapuRailSvg,
+  capuAltText,
+  nextCapuSpot,
+  normalizeCapuSpot,
+  selectCapuAction,
+} from '../hooks/band/capu'
 import {
   EMPTY_BAND,
   buildBandCols,
@@ -184,13 +192,19 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
     expect(spawned).toEqual([])
   })
 
-  test('Capu mascot sits calmly at rest, moves continuously from prevSpot to curSpot on refresh with fill=freeze, and sleeps in place when off', () => {
+  test('Capu mascot sits calmly at rest, cycles 8 distinct physics/IK actions across 6 ping-pong perches on refresh with fill=freeze, and sleeps in place when off', () => {
     expect(CAPU_SPOTS.length).toBe(6)
+    expect(CAPU_ACTIONS.length).toBe(8)
     expect(nextCapuSpot(0)).toBe(1)
     expect(nextCapuSpot(5)).toBe(0)
     expect(normalizeCapuSpot(-1)).toBe(5)
     expect(normalizeCapuSpot(Number.NaN)).toBe(0)
     expect(normalizeCapuSpot(Number.POSITIVE_INFINITY)).toBe(0)
+    expect(selectCapuAction(1)).toBe('creep')
+    expect(selectCapuAction(4)).toBe('butterfly_chase')
+    expect(selectCapuAction(8)).toBe('handstand_vault')
+    expect(selectCapuAction(9)).toBe('creep')
+    expect(selectCapuAction(Number.NaN)).toBe('creep')
 
     // Idle perch (prev === cur or tick === 0): calm at rest, zero continuous path movement
     const idleSvg = buildCapuRailSvg(0, 0, 0, false)
@@ -198,39 +212,40 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
     expect(idleSvg).not.toContain('fill="freeze"')
     expect(idleSvg).not.toContain('additive="sum"')
     expect(idleSvg).not.toContain('>z<')
+    expect(idleSvg).toContain('rotate(-3)')
 
-    // Forward: 0->1 creep right, 1->2 leap right, 2->3 vine right (turns left)
-    const creepSvg = buildCapuRailSvg(1, 0, 1, false)
-    expect(creepSvg).toContain('fill="freeze" repeatCount="1"')
-    expect(creepSvg).toContain('<animate attributeName="d"')
-    expect(creepSvg).not.toContain('NaN')
-    expect(creepSvg).not.toContain('Infinity')
+    const idleLeftSvg = buildCapuRailSvg(3, 3, 0, false)
+    expect(idleLeftSvg).toContain('rotate(3)')
 
-    const leapSvg = buildCapuRailSvg(2, 1, 2, false, Number.NaN)
-    expect(leapSvg).toContain('width="720"')
-    expect(leapSvg).toContain('dur="2.2s"')
-    expect(leapSvg).not.toContain('NaN')
-
-    const vineSvg = buildCapuRailSvg(3, 2, 3, false)
-    expect(vineSvg).toContain('stroke="#3f8f54"')
-    expect(vineSvg).toContain('calcMode="discrete"')
-    expect(capuAltText(3, false)).toContain('Capu')
-
-    // Return ping-pong (natural pace, zero fast sprint): 3->4 creep left, 4->5 leap left, 5->0 vine left (turns right)
-    const creepBackSvg = buildCapuRailSvg(4, 3, 4, false)
-    expect(creepBackSvg).toContain('dur="2.3s"')
-    expect(creepBackSvg).toContain('fill="freeze" repeatCount="1"')
-    expect(creepBackSvg).not.toContain('NaN')
-
-    const leapBackSvg = buildCapuRailSvg(5, 4, 5, false)
-    expect(leapBackSvg).toContain('dur="2.2s"')
-    expect(leapBackSvg).not.toContain('NaN')
-
-    const vineBackSvg = buildCapuRailSvg(0, 5, 6, false)
-    expect(vineBackSvg).toContain('dur="2.5s"')
-    expect(vineBackSvg).toContain('stroke="#3f8f54"')
-    expect(vineBackSvg).toContain('calcMode="discrete"')
-    expect(vineBackSvg).not.toContain('NaN')
+    // Cycle full lcm(6, 8) = 24 unique (perch-edge, action) refreshes covering all 8 actions in both directions
+    const actionSvgs: string[] = []
+    let spot = 0
+    for (let tick = 1; tick <= 24; tick++) {
+      const next = nextCapuSpot(spot)
+      const svg = buildCapuRailSvg(next, spot, tick, false)
+      expect(svg).toContain('fill="freeze" repeatCount="1"')
+      expect(svg).toContain('<animate attributeName="d"')
+      expect(svg).not.toContain('additive="sum"')
+      expect(svg).not.toContain('NaN')
+      expect(svg).not.toContain('Infinity')
+      actionSvgs.push(svg)
+      spot = next
+    }
+    expect(spot).toBe(0)
+    // Verify signature prop elements, clean ;0 opacity cleanup, and 357-deg somersault wrap
+    expect(actionSvgs[2]).toContain('stroke="#3f8f54"') // tick 3: vine swing
+    expect(actionSvgs[2]).toContain('calcMode="discrete"') // 2->3 turn left
+    expect(actionSvgs[3]).toContain('#38bdf8') // tick 4: morpho butterfly chase
+    expect(actionSvgs[3]).toContain(';0" keyTimes=') // butterfly fades cleanly to 0
+    expect(actionSvgs[3]).toContain('end="2.7s"') // wing flutter stops cleanly at dur
+    expect(actionSvgs[4]).toContain('dur="2.6s"') // tick 5: double hop + peek
+    expect(actionSvgs[5]).toContain('dur="2.3s"') // tick 6: 360 somersault (5->0 left)
+    expect(actionSvgs[5]).toContain(';-357"') // left-facing somersault wraps cleanly to -357 deg
+    expect(actionSvgs[5]).toContain('calcMode="discrete"')
+    expect(actionSvgs[13]).toContain(';357"') // tick 14: right-facing somersault wraps cleanly to +357 deg
+    expect(actionSvgs[6]).toContain('url(#pqBerry)') // tick 7: golden berry snatch
+    expect(actionSvgs[6]).toContain(';0" keyTimes=') // berry & stem fade cleanly to 0
+    expect(actionSvgs[7]).toContain('dur="2.6s"') // tick 8: handstand vault
 
     // Boundary width & NaN/Infinity tick & spot guards (including exact narrow valid width=260)
     const boundarySvg = buildCapuRailSvg(Number.NaN, -5, 5, false, 200)
@@ -249,9 +264,9 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
     const infTickSvg = buildCapuRailSvg(1, 0, Number.POSITIVE_INFINITY, false)
     expect(infTickSvg).not.toContain('fill="freeze"')
 
-    // Every <animate attributeName="d"> across all 6 ping-pong transitions must keep identical SVG path command topology & keyTimes length
+    // Every <animate attributeName="d"> and <animateTransform ... keyTimes> across all 24 ticks must keep invariant topology & length parity
     const cmdSeq = (d: string) => d.replace(/[^A-Za-z]/g, '')
-    for (const svg of [creepSvg, leapSvg, vineSvg, creepBackSvg, leapBackSvg, vineBackSvg]) {
+    for (const svg of actionSvgs) {
       const pathAnimRe = /<path(?![^>]*\/>)[^>]*\sd="([^"]+)"[^>]*><animate attributeName="d" values="([^"]+)" keyTimes="([^"]+)"/g
       let matched = 0
       for (const m of svg.matchAll(pathAnimRe)) {
@@ -265,6 +280,11 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
         }
       }
       expect(matched).toBeGreaterThan(8)
+
+      const tfAnimRe = /<animateTransform[^>]*values="([^"]+)" keyTimes="([^"]+)"/g
+      for (const m of svg.matchAll(tfAnimRe)) {
+        expect(m[1]!.split(';').length).toBe(m[2]!.split(';').length)
+      }
     }
 
     // Mood badges when live
