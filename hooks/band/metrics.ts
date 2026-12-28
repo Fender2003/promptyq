@@ -3,7 +3,7 @@
 
 import type { BandCol, BandMode, HabitScore, PromptyQBandState, PromptyQMastery } from './types'
 
-export const BAND_MODES: readonly BandMode[] = ['off', 'lite', 'full']
+export const BAND_MODES: readonly BandMode[] = ['off', 'on']
 
 export const EMPTY_MASTERY: PromptyQMastery = {
   assistedPct: null,
@@ -12,7 +12,7 @@ export const EMPTY_MASTERY: PromptyQMastery = {
 }
 
 export const EMPTY_BAND: PromptyQBandState = {
-  mode: 'full',
+  mode: 'on',
   details: true,
   projectId: '',
   projectName: '',
@@ -71,11 +71,11 @@ export const baseName = (p: string): string => {
   return last && last.length > 0 ? last : cleaned
 }
 
-export function normalizeMode(value: unknown, fallback: BandMode = 'full'): BandMode {
+export function normalizeMode(value: unknown, fallback: BandMode = 'on'): BandMode {
   if (typeof value === 'string') {
     const v = value.trim().toLowerCase()
-    if (v === 'off' || v === 'lite' || v === 'full') return v
-    if (v === 'compact') return 'lite'
+    if (v === 'off' || v === 'paused') return 'off'
+    if (v === 'on' || v === 'live' || v === 'full' || v === 'lite' || v === 'compact') return 'on'
   }
   return fallback
 }

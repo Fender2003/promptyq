@@ -37,6 +37,10 @@ def test_plugin_manifest_wires_claude_band_module() -> None:
     assert "on('ui.render', { component: 'AbovePrompt' }" in reg_src
     assert "e.surface === 'desktop'" in reg_src
     assert "buildBandSvg(" in reg_src
+    assert 'label="Refresh"' in reg_src
+    assert 'label="▾"' in reg_src and 'label="▴"' in reg_src
+    for removed in ('label="Score"', 'label="Audit"', 'label="App"', 'label="Compact"', 'label="Details"'):
+        assert removed not in reg_src
 
 
 def test_score_cache_persists_band_fields_and_watch_status_renders_drifting(

@@ -86,7 +86,7 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
   test('buildBandCols and buildBandSvg render 4 KPI columns + 5 habits and escape XML safely', () => {
     const state = {
       ...EMPTY_BAND,
-      mode: 'full' as const,
+      mode: 'on' as const,
       enabled: true,
       hasData: true,
       projectName: 'way<farer>&"x"',
@@ -127,11 +127,14 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
   })
 
   test('normalizeMode, healthDisplay, and healthTone', () => {
-    expect(normalizeMode('full')).toBe('full')
-    expect(normalizeMode('lite')).toBe('lite')
-    expect(normalizeMode('compact')).toBe('lite')
+    expect(normalizeMode('on')).toBe('on')
+    expect(normalizeMode('live')).toBe('on')
+    expect(normalizeMode('full')).toBe('on')
+    expect(normalizeMode('lite')).toBe('on')
+    expect(normalizeMode('compact')).toBe('on')
     expect(normalizeMode('off')).toBe('off')
-    expect(normalizeMode('unknown', 'full')).toBe('full')
+    expect(normalizeMode('paused')).toBe('off')
+    expect(normalizeMode('unknown', 'on')).toBe('on')
 
     expect(healthDisplay('watch')).toBe('watch')
     expect(healthTone('watch')).toBe('warning')
