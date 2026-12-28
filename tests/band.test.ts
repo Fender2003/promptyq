@@ -184,7 +184,7 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
     expect(spawned).toEqual([])
   })
 
-  test('Capu mascot top-rail SVG animates with SMIL across all 4 behaviors, reacts to mood, and sleeps when off', () => {
+  test('Capu mascot sits calmly at rest, moves continuously from prevSpot to curSpot on refresh with fill=freeze, and sleeps in place when off', () => {
     expect(CAPU_SPOTS.length).toBe(4)
     expect(nextCapuSpot(0)).toBe(1)
     expect(nextCapuSpot(3)).toBe(0)
@@ -192,47 +192,100 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
     expect(normalizeCapuSpot(Number.NaN)).toBe(0)
     expect(normalizeCapuSpot(Number.POSITIVE_INFINITY)).toBe(0)
 
-    const creepSvg = buildCapuRailSvg(0, 0, 0, false)
-    expect(creepSvg).toContain('width="720" height="64"')
-    expect(creepSvg).toContain('<animateTransform attributeName="transform" type="translate"')
-    expect(creepSvg).toContain('<animateTransform attributeName="transform" type="rotate"')
-    expect(creepSvg).toContain('calcMode="discrete"')
-    expect(creepSvg).not.toContain('additive="sum"')
-    expect(creepSvg).not.toContain('>z<')
+    // Idle perch (prev === cur or tick === 0): calm at rest, zero continuous path movement
+    const idleSvg = buildCapuRailSvg(0, 0, 0, false)
+    expect(idleSvg).toContain('width="720" height="82"')
+    expect(idleSvg).not.toContain('fill="freeze"')
+    expect(idleSvg).not.toContain('additive="sum"')
+    expect(idleSvg).not.toContain('>z<')
 
-    const vineSvg = buildCapuRailSvg(1, 0, 1, false)
-    expect(vineSvg).toContain('values="-36; 34; -36"')
-    expect(vineSvg).toContain('keyTimes="0; 0.5; 1"')
-    expect(vineSvg).toContain('calcMode="spline"')
-    expect(capuAltText(1, false)).toContain('Capu')
+    // 0 -> 1: Tree-creeping stalk (one-shot fill="freeze", repeatCount="1")
+    const creepSvg = buildCapuRailSvg(1, 0, 1, false)
+    expect(creepSvg).toContain('fill="freeze" repeatCount="1"')
+    expect(creepSvg).toContain('<animate attributeName="d"')
+    expect(creepSvg).not.toContain('NaN')
+    expect(creepSvg).not.toContain('Infinity')
 
-    const hopSvg = buildCapuRailSvg(2, 1, 2, false, Number.NaN)
-    expect(hopSvg).toContain('width="720"')
-    expect(hopSvg).toContain('values="0; 10; -16; 4;')
-    expect(hopSvg).not.toContain('NaN')
+    // 1 -> 2: Ballistic leap with branch deflection
+    const leapSvg = buildCapuRailSvg(2, 1, 2, false, Number.NaN)
+    expect(leapSvg).toContain('width="720"')
+    expect(leapSvg).toContain('dur="2.2s"')
+    expect(leapSvg).not.toContain('NaN')
 
-    const hangSvg = buildCapuRailSvg(3, 2, 3, false)
-    expect(hangSvg).toContain('values="-20; 20; -20"')
-    expect(hangSvg).toContain('keyTimes="0; 0.5; 1"')
+    // 2 -> 3: Vine swing transition + clean end-perch turn
+    const vineSvg = buildCapuRailSvg(3, 2, 3, false)
+    expect(vineSvg).toContain('stroke="#3f8f54"')
+    expect(vineSvg).toContain('calcMode="discrete"')
+    expect(capuAltText(3, false)).toContain('Capu')
 
-    const boundarySvg = buildCapuRailSvg(Number.NaN, -5, 0, false, 200)
+    // 3 -> 0: Long canopy return swing back to perch 0
+    const returnSvg = buildCapuRailSvg(0, 3, 4, false)
+    expect(returnSvg).toContain('dur="2.9s"')
+    expect(returnSvg).toContain('stroke="#3f8f54"')
+    expect(returnSvg).not.toContain('NaN')
+
+    // Boundary width & NaN/Infinity tick & spot guards (including exact narrow valid width=260)
+    const boundarySvg = buildCapuRailSvg(Number.NaN, -5, 5, false, 200)
     expect(boundarySvg).toContain('width="720"')
     expect(boundarySvg).not.toContain('NaN')
     expect(boundarySvg).not.toContain('Infinity')
     expect(capuAltText(Number.NaN, false)).toContain('Capu')
 
-    const alertSvg = buildCapuRailSvg(0, 0, 4, false, 720, { alert: true })
+    const narrowValidSvg = buildCapuRailSvg(2, 1, 2, false, 260)
+    expect(narrowValidSvg).toContain('width="260"')
+    expect(narrowValidSvg).not.toContain('NaN')
+    expect(narrowValidSvg).not.toContain('Infinity')
+
+    const badTickSvg = buildCapuRailSvg(1, 0, Number.NaN, false)
+    expect(badTickSvg).not.toContain('fill="freeze"')
+    const infTickSvg = buildCapuRailSvg(1, 0, Number.POSITIVE_INFINITY, false)
+    expect(infTickSvg).not.toContain('fill="freeze"')
+
+    // Every <animate attributeName="d"> across all 4 transitions must keep identical SVG path command topology & keyTimes length
+    const cmdSeq = (d: string) => d.replace(/[^A-Za-z]/g, '')
+    for (const svg of [creepSvg, leapSvg, vineSvg, returnSvg]) {
+      const pathAnimRe = /<path(?![^>]*\/>)[^>]*\sd="([^"]+)"[^>]*><animate attributeName="d" values="([^"]+)" keyTimes="([^"]+)"/g
+      let matched = 0
+      for (const m of svg.matchAll(pathAnimRe)) {
+        matched += 1
+        const baseCmds = cmdSeq(m[1]!)
+        const frames = m[2]!.split(';')
+        const times = m[3]!.split(';')
+        expect(frames.length).toBe(times.length)
+        for (const frame of frames) {
+          expect(cmdSeq(frame)).toBe(baseCmds)
+        }
+      }
+      expect(matched).toBeGreaterThan(8)
+    }
+
+    // Mood badges when live
+    const alertSvg = buildCapuRailSvg(1, 1, 0, false, 720, { alert: true })
     expect(alertSvg).toContain('#e05246')
     expect(alertSvg).toContain('>!<')
 
-    const celSvg = buildCapuRailSvg(0, 0, 5, false, 720, { celebratory: true })
+    const celSvg = buildCapuRailSvg(1, 1, 0, false, 720, { celebratory: true })
     expect(celSvg).toContain('#facc15')
 
-    const sleepSvg = buildCapuRailSvg(1, 0, 2, true, 720, { alert: true, celebratory: true })
+    // Sleep stays at current perch (no teleporting), suppresses alert/celebratory badges,
+    // and keeps z/Z text outside scale(-1,1) when facing left at perch 3
+    const sleepSvg = buildCapuRailSvg(2, 1, 3, true, 720, { alert: true, celebratory: true })
+    expect(sleepSvg).toContain('translate(468,')
     expect(sleepSvg).toContain('>z<animate')
     expect(sleepSvg).toContain('>Z<animate')
     expect(sleepSvg).not.toContain('#e05246')
     expect(sleepSvg).not.toContain('#facc15')
-    expect(capuAltText(1, true)).toBe('Capu curled asleep on the branch (paused)')
+    expect(capuAltText(2, true)).toBe('Capu curled asleep on the branch (paused)')
+
+    const sleepLeftSvg = buildCapuRailSvg(3, 2, 4, true)
+    expect(sleepLeftSvg).toContain('translate(612,')
+    expect(sleepLeftSvg).toContain('<g transform="scale(-1,1)">')
+    expect(sleepLeftSvg).toContain('x="-21"')
+    expect(sleepLeftSvg).toContain('x="-28"')
+    // Ensure z/Z text appears AFTER closing </g> of the scale(-1,1) wrapper
+    const flipIdx = sleepLeftSvg.indexOf('<g transform="scale(-1,1)">')
+    const zIdx = sleepLeftSvg.indexOf('>z<animate')
+    expect(zIdx).toBeGreaterThan(flipIdx)
+    expect(sleepLeftSvg.slice(flipIdx, zIdx)).toContain('</g><text ')
   })
 })

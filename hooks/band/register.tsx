@@ -113,13 +113,16 @@ async function syncBand($: EngineInterface, forceFetch = false): Promise<Prompty
     const sameEnabledProject =
       Boolean(snap.enabled) && Boolean(snap.projectId) && cur.projectId === snap.projectId
     const baseState = sameEnabledProject ? { ...EMPTY_BAND, ...cur } : { ...EMPTY_BAND }
+    const curSpot = cur.capuSpot ?? 0
     return {
       ...baseState,
       ...snap,
       mode: effectiveMode,
       details,
-      capuSpot: cur.capuSpot ?? 0,
-      capuPrevSpot: cur.capuPrevSpot ?? 0,
+      // Collapse prevSpot === curSpot on background syncs so Capu stays calmly perched
+      // and only plays a movement transition when the user clicks Refresh.
+      capuSpot: curSpot,
+      capuPrevSpot: curSpot,
       capuTick: cur.capuTick ?? 0,
     }
   })
@@ -185,7 +188,10 @@ export const register: Register = on => {
       await $.store.set('mode', mode).catch(() => {})
 
       if (mode === 'off') {
-        await update($, band, cur => ({ ...cur, mode: 'off' as const, enabled: false }))
+        await update($, band, cur => {
+          const spot = cur.capuSpot ?? 0
+          return { ...cur, mode: 'off' as const, enabled: false, capuSpot: spot, capuPrevSpot: spot }
+        })
         if (root) {
           await $.process.run([pqBin, 'disable', root]).catch(() => undefined)
         }
@@ -194,13 +200,16 @@ export const register: Register = on => {
       }
 
       const wasDisabled = !b.enabled
-      await update($, band, cur => ({
-        ...cur,
-        mode: 'on' as const,
-        enabled: true,
-        capuPrevSpot: cur.capuSpot ?? 0,
-        capuTick: (cur.capuTick ?? 0) + 1,
-      }))
+      await update($, band, cur => {
+        const spot = cur.capuSpot ?? 0
+        return {
+          ...cur,
+          mode: 'on' as const,
+          enabled: true,
+          capuSpot: spot,
+          capuPrevSpot: spot,
+        }
+      })
       if (wasDisabled && root) {
         await $.process.run([pqBin, 'enable', root]).catch(() => undefined)
       }
@@ -210,13 +219,22 @@ export const register: Register = on => {
 
     const toggleDetails = async () => {
       const nextDetails = !b.details
-      await update($, band, cur => ({ ...cur, details: nextDetails }))
+      await update($, band, cur => {
+        const spot = cur.capuSpot ?? 0
+        return { ...cur, details: nextDetails, capuSpot: spot, capuPrevSpot: spot }
+      })
       await $.store.set('details', nextDetails).catch(() => {})
     }
 
     const refreshNow = async () => {
+      const pqBin = await resolvePqBin($)
+      await $.process.run([pqBin, 'flush']).catch(() => undefined)
+      await syncBand($, true).catch(() => {})
       await update($, band, cur => {
         const prev = cur.capuSpot ?? 0
+        if (cur.mode === 'off') {
+          return { ...cur, capuSpot: prev, capuPrevSpot: prev }
+        }
         return {
           ...cur,
           capuPrevSpot: prev,
@@ -224,9 +242,6 @@ export const register: Register = on => {
           capuTick: (cur.capuTick ?? 0) + 1,
         }
       })
-      const pqBin = await resolvePqBin($)
-      await $.process.run([pqBin, 'flush']).catch(() => undefined)
-      await syncBand($, true).catch(() => {})
       $.ui.toast('Scores refreshed')
     }
 
