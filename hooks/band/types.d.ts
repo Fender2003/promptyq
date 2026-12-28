@@ -1,4 +1,4 @@
-export type BandMode = 'off' | 'lite' | 'full'
+export type BandMode = 'off' | 'on'
 
 export type HabitScore = {
   label: string

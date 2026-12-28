@@ -23,6 +23,11 @@ const load = async ($: EngineInterface): Promise<PromptyQBandState> => ({
   ...(await read($, band)),
 })
 
+const MODE_LABELS: Record<BandMode, string> = {
+  off: 'Off',
+  on: 'Live',
+}
+
 const homeDir = async ($: EngineInterface): Promise<string> =>
   (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE')) ?? ''
 
@@ -97,7 +102,7 @@ async function readLocalSnapshot($: EngineInterface, forceFetch = false): Promis
 }
 
 async function syncBand($: EngineInterface, forceFetch = false): Promise<PromptyQBandState> {
-  const savedMode = normalizeMode(await $.store.get('mode').catch(() => undefined), 'full')
+  const savedMode = normalizeMode(await $.store.get('mode').catch(() => undefined), 'on')
   const savedDetails = await $.store.get('details').catch(() => undefined)
   const details = typeof savedDetails === 'boolean' ? savedDetails : true
   const snap = await readLocalSnapshot($, forceFetch)
@@ -115,9 +120,6 @@ async function syncBand($: EngineInterface, forceFetch = false): Promise<Prompty
     }
   })
 }
-
-const runSkill = ($: EngineInterface, command: string, args = '') =>
-  $.command.run({ command, args }).catch(() => {})
 
 async function hydrateAndMaybeFetch(
   $: EngineInterface,
@@ -168,7 +170,7 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
-    // Coexist cleanly with other AbovePrompt plugins (e.g. Ponytail) by stacking above them.
+    // Coexist cleanly with other AbovePrompt plugins by stacking above them.
     const below = await next(e).catch(() => undefined)
 
     const b = await load($)
@@ -188,11 +190,11 @@ export const register: Register = on => {
       }
 
       const wasDisabled = !b.enabled
-      await update($, band, cur => ({ ...cur, mode, enabled: true }))
+      await update($, band, cur => ({ ...cur, mode: 'on' as const, enabled: true }))
       if (wasDisabled && root) {
         await $.process.run([pqBin, 'enable', root]).catch(() => undefined)
       }
-      await $.process.run([pqBin, 'bar', mode]).catch(() => undefined)
+      await $.process.run([pqBin, 'bar', 'full']).catch(() => undefined)
       await syncBand($, true).catch(() => {})
     }
 
@@ -202,22 +204,11 @@ export const register: Register = on => {
       await $.store.set('details', nextDetails).catch(() => {})
     }
 
-    const openScore = () => runSkill($, 'promptyq:pq')
-    const openAudit = () => runSkill($, 'promptyq:pq-audit')
-
     const refreshNow = async () => {
       const pqBin = await resolvePqBin($)
       await $.process.run([pqBin, 'flush']).catch(() => undefined)
       await syncBand($, true).catch(() => {})
-      $.ui.toast('PromptyQ scores refreshed')
-    }
-
-    const openApp = async () => {
-      const pqBin = await resolvePqBin($)
-      const res = await $.process.run([pqBin, 'mini']).catch(() => undefined)
-      if (!res || res.exitCode !== 0) {
-        $.ui.toast('Run `pq mini` in terminal to open PromptyQ')
-      }
+      $.ui.toast('Scores refreshed')
     }
 
     const { Box, Text, Button } = $.ui.resolve(e)
@@ -243,7 +234,7 @@ export const register: Register = on => {
       return stack(
         <Box flexDirection="row" alignItems="center" gap={2} width={width}>
           <Button key="pq-mode" plain onPress={toggleDetails}>
-            <Text color={b.mode === 'off' ? 'inactive' : 'suggestion'}>●</Text> PQ {b.mode}
+            <Text color={b.mode === 'off' ? 'inactive' : 'suggestion'}>●</Text> {MODE_LABELS[b.mode]}
           </Button>
           {b.mode === 'off' ? (
             <Text dimColor>{b.projectName || 'project'} paused</Text>
@@ -260,23 +251,20 @@ export const register: Register = on => {
             </Box>
           )}
           <Box flexGrow={1} />
-          <Button key="pq-score" plain label="Score" onPress={openScore} />
-          <Button key="pq-audit" plain label="Audit" onPress={openAudit} />
           <Button key="pq-refresh" plain label="Refresh" onPress={refreshNow} />
-          <Button key="pq-details" plain label="Details" onPress={toggleDetails} />
+          <Button key="pq-toggle" plain label="▾" onPress={toggleDetails} />
         </Box>,
       )
     }
 
     const cols = buildBandCols(b)
-    const showHabits = b.mode === 'full'
 
     let body: ReturnType<typeof Box>
     if (b.mode === 'off') {
       body = (
         <Box flexDirection="column">
           <Text dimColor>
-            PromptyQ paused for {b.projectName || 'this project'}. Click lite or full to enable tracking.
+            Tracking paused for {b.projectName || 'this project'}. Click Live to enable.
           </Text>
         </Box>
       )
@@ -284,7 +272,7 @@ export const register: Register = on => {
       const { Svg } = $.ui.resolve(e)
       body = (
         <Svg
-          source={buildBandSvg(cols, b.habits, showHabits)}
+          source={buildBandSvg(cols, b.habits, true)}
           alt={cols.map(c => `${c.label} ${c.value}`).join(', ')}
         />
       )
@@ -312,7 +300,7 @@ export const register: Register = on => {
               </Box>
             ))}
           </Box>
-          {showHabits && b.habits.length > 0 && (
+          {b.habits.length > 0 && (
             <Box flexDirection="row" gap={2}>
               {b.habits.slice(0, 5).map(h => (
                 <Text key={h.shortLabel} dimColor>
@@ -334,17 +322,14 @@ export const register: Register = on => {
           {BAND_MODES.map(m => (
             <Button
               key={`pq-mode-${m}`}
-              label={m}
+              label={MODE_LABELS[m]}
               {...(m === b.mode ? { variant: 'primary' as const } : { plain: true as const, dimColor: true })}
               onPress={() => setMode(m)}
             />
           ))}
           <Box flexGrow={1} />
-          <Button key="pq-score" plain label="Score" onPress={openScore} />
-          <Button key="pq-audit" plain label="Audit" onPress={openAudit} />
           <Button key="pq-refresh" plain label="Refresh" onPress={refreshNow} />
-          <Button key="pq-app" plain label="App" onPress={openApp} />
-          <Button key="pq-compact" plain label="Compact" onPress={toggleDetails} />
+          <Button key="pq-toggle" plain label="▴" onPress={toggleDetails} />
         </Box>
         {body}
       </Box>,
