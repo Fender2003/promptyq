@@ -22,7 +22,7 @@ let DEFAULT_HOSTED_SERVER_URL = "https://v3.92-5-14-65.sslip.io"
 // MARK: - Client Version & Update Helpers
 
 enum ClientVersion {
-    static let defaultVersion = "3.3.8"
+    static let defaultVersion = "3.3.9"
 
     static let current: String = {
         if let raw = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
@@ -774,6 +774,9 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
     private var miniLoadGeneration: UInt64 = 0
     private var isBootstrappingClient = false
     private var isRemoteTailSyncRunning = false
+    private var pendingRemoteTailSyncMaxAgeDays: Int?
+    private var pendingRemoteTailSyncNotify = false
+    private var pendingRemoteTailSyncAgain = false
     private var remoteTailSyncTimer: Timer?
     private var lastAutoStartAttempt: Date?
     private var isAutoStartingLocalServer = false
@@ -1106,7 +1109,7 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
-        config.applicationNameForUserAgent = "PromptyQMini/3.3.8"
+        config.applicationNameForUserAgent = "PromptyQMini/3.3.9"
         config.userContentController.add(self, name: "promptyq")
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
 
@@ -1693,26 +1696,37 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
         remoteTailSyncTimer = timer
     }
 
-    private func syncLocalTranscriptsIfRemote(notifyWebViewOnDone: Bool = true) {
+    private func syncLocalTranscriptsIfRemote(maxAgeDays: Int? = nil, notifyWebViewOnDone: Bool = true) {
         if !Thread.isMainThread {
             DispatchQueue.main.async { [weak self] in
-                self?.syncLocalTranscriptsIfRemote(notifyWebViewOnDone: notifyWebViewOnDone)
+                self?.syncLocalTranscriptsIfRemote(maxAgeDays: maxAgeDays, notifyWebViewOnDone: notifyWebViewOnDone)
             }
             return
         }
         let targetServerURL = serverURL
         guard !ServerURLValidator.isLoopbackURL(targetServerURL),
-              !isRemoteTailSyncRunning,
               let pqBin = Self.findExecutablePQPath() else {
+            return
+        }
+        if isRemoteTailSyncRunning {
+            pendingRemoteTailSyncAgain = true
+            pendingRemoteTailSyncNotify = pendingRemoteTailSyncNotify || notifyWebViewOnDone
+            if let days = maxAgeDays {
+                pendingRemoteTailSyncMaxAgeDays = max(pendingRemoteTailSyncMaxAgeDays ?? 0, days)
+            }
             return
         }
         isRemoteTailSyncRunning = true
         let timeoutSeconds = Self.remoteTailSyncTimeoutSeconds
+        var tailArgs = ["tail", "--once", "--flush"]
+        if let days = maxAgeDays, days > 0 {
+            tailArgs.append(contentsOf: ["--max-age-days", String(days)])
+        }
 
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: pqBin)
-            process.arguments = ["tail", "--once", "--flush"]
+            process.arguments = tailArgs
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice
@@ -1735,6 +1749,15 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
                 self.isRemoteTailSyncRunning = false
+                if self.pendingRemoteTailSyncAgain {
+                    let nextDays = self.pendingRemoteTailSyncMaxAgeDays
+                    let nextNotify = self.pendingRemoteTailSyncNotify
+                    self.pendingRemoteTailSyncAgain = false
+                    self.pendingRemoteTailSyncMaxAgeDays = nil
+                    self.pendingRemoteTailSyncNotify = false
+                    self.syncLocalTranscriptsIfRemote(maxAgeDays: nextDays, notifyWebViewOnDone: nextNotify)
+                    return
+                }
                 guard notifyWebViewOnDone,
                       self.isMiniLoaded,
                       self.serverURL == targetServerURL,
@@ -1747,7 +1770,7 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
                     return
                 }
                 wv.evaluateJavaScript(
-                    "if(window.PQMini&&typeof window.PQMini.refresh==='function'){window.PQMini.refresh();}",
+                    "if(window.PQMini){if(typeof window.PQMini.onLocalTailSynced==='function'){window.PQMini.onLocalTailSynced();}else if(typeof window.PQMini.refresh==='function'){window.PQMini.refresh();}}",
                     completionHandler: nil
                 )
             }
@@ -1963,7 +1986,7 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
         }
     }
 
-    private func enableRemoteProjectFolderLocally(_ folderPath: String) {
+    private func enableRemoteProjectFolderLocally(_ folderPath: String, notifyWebView: Bool = true) {
         let targetServerURL = serverURL
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var resolved: (projectId: String, name: String)?
@@ -1973,7 +1996,6 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
                 if let parsed = Self.runLocalPQEnable(pqPath: pqBin, folderPath: folderPath) {
                     resolved = parsed
                 }
-                Self.triggerBackgroundPQTailFlush(pqPath: pqBin)
             }
 
             let finalProject = resolved ?? ClientVersion.fallbackProjectIdentity(for: folderPath)
@@ -1983,10 +2005,13 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
                       !ServerURLValidator.isLoopbackURL(self.serverURL) else {
                     return
                 }
-                if !self.deliverRemoteFolderEnabledToWebView(projectId: finalProject.projectId, name: finalProject.name) {
-                    self.pendingRemoteEnabledProject = finalProject
-                    self.loadMiniURL()
+                if notifyWebView {
+                    if !self.deliverRemoteFolderEnabledToWebView(projectId: finalProject.projectId, name: finalProject.name) {
+                        self.pendingRemoteEnabledProject = finalProject
+                        self.loadMiniURL()
+                    }
                 }
+                self.syncLocalTranscriptsIfRemote(maxAgeDays: 14, notifyWebViewOnDone: true)
             }
         }
     }
@@ -1994,7 +2019,7 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
     private static func runLocalPQEnable(pqPath: String, folderPath: String) -> (projectId: String, name: String)? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: pqPath)
-        process.arguments = ["enable", folderPath, "--json"]
+        process.arguments = ["enable", folderPath, "--async-backfill", "--json"]
         process.standardInput = FileHandle.nullDevice
         let outPipe = Pipe()
         process.standardOutput = outPipe
@@ -2020,7 +2045,7 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
             readGroup.leave()
         }
 
-        let waitResult = exitSemaphore.wait(timeout: .now() + 10.0)
+        let waitResult = exitSemaphore.wait(timeout: .now() + 20.0)
         if waitResult != .success {
             if process.isRunning {
                 process.terminate()
@@ -2041,22 +2066,6 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
         guard !pid.isEmpty else { return nil }
         let displayName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         return (projectId: pid, name: displayName.isEmpty ? pid : displayName)
-    }
-
-    private static func triggerBackgroundPQTailFlush(pqPath: String) {
-        DispatchQueue.global(qos: .utility).async {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: pqPath)
-            process.arguments = ["tail", "--once", "--flush"]
-            process.standardInput = FileHandle.nullDevice
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            do {
-                try process.run()
-            } catch {
-                // Best-effort background sync; ignore failures silently.
-            }
-        }
     }
 
     @discardableResult
@@ -2227,7 +2236,16 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
             }
         case "syncLocalTail":
             if Self.isMiniPath(frameURL.path) {
-                syncLocalTranscriptsIfRemote(notifyWebViewOnDone: true)
+                syncLocalTranscriptsIfRemote(maxAgeDays: 14, notifyWebViewOnDone: true)
+            }
+        case "syncRemoteTracking":
+            if Self.isMiniPath(frameURL.path) {
+                let rawPath = (body["path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !rawPath.isEmpty && FileManager.default.fileExists(atPath: rawPath) {
+                    enableRemoteProjectFolderLocally(rawPath, notifyWebView: false)
+                } else {
+                    syncLocalTranscriptsIfRemote(maxAgeDays: 14, notifyWebViewOnDone: true)
+                }
             }
         case "reload":
             loadMiniURL(clearCache: true)
