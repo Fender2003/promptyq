@@ -1,5 +1,6 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 
+import { CAPU_SPOTS, buildCapuRailSvg, capuAltText, nextCapuSpot, normalizeCapuSpot } from '../hooks/band/capu'
 import {
   EMPTY_BAND,
   buildBandCols,
@@ -181,5 +182,28 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
     on('session.start', (_$, e) => ({ cwd: e.cwd }))
     await $.session.start({ cwd: '/repo/wayfarer', surface: null } as never)
     expect(spawned).toEqual([])
+  })
+
+  test('Capu mascot top-rail SVG animates across spots on refresh and sleeps when off', () => {
+    expect(CAPU_SPOTS.length).toBe(4)
+    expect(nextCapuSpot(0)).toBe(1)
+    expect(nextCapuSpot(3)).toBe(0)
+    expect(normalizeCapuSpot(-1)).toBe(3)
+
+    const idleSvg = buildCapuRailSvg(0, 0, 0, false)
+    expect(idleSvg).toContain('height="34"')
+    expect(idleSvg).toContain('shape-rendering="crispEdges"')
+    expect(idleSvg).not.toContain('capuZ')
+
+    const swingSvg = buildCapuRailSvg(1, 0, 2, false)
+    expect(swingSvg).toContain('@keyframes capuAct2')
+    expect(swingSvg).toContain('translate(132px,2px)')
+    expect(swingSvg).toContain('translate(340px,2px)')
+    expect(capuAltText(1, false)).toContain('Capu')
+
+    const sleepSvg = buildCapuRailSvg(1, 0, 2, true)
+    expect(sleepSvg).toContain('zZ')
+    expect(sleepSvg).toContain('@keyframes capuZ')
+    expect(capuAltText(1, true)).toBe('Capu sleeping (paused)')
   })
 })

@@ -31,6 +31,9 @@ export const EMPTY_BAND: PromptyQBandState = {
   habits: [],
   mastery: EMPTY_MASTERY,
   updatedAt: 0,
+  capuSpot: 0,
+  capuPrevSpot: 0,
+  capuTick: 0,
 }
 
 export type ProjectEntry = {

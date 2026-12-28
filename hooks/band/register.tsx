@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { BandMode, PromptyQBandState } from './types'
+import { buildCapuRailSvg, capuAltText, nextCapuSpot } from './capu'
 import {
   BAND_MODES,
   EMPTY_BAND,
@@ -117,6 +118,9 @@ async function syncBand($: EngineInterface, forceFetch = false): Promise<Prompty
       ...snap,
       mode: effectiveMode,
       details,
+      capuSpot: cur.capuSpot ?? 0,
+      capuPrevSpot: cur.capuPrevSpot ?? 0,
+      capuTick: cur.capuTick ?? 0,
     }
   })
 }
@@ -190,7 +194,13 @@ export const register: Register = on => {
       }
 
       const wasDisabled = !b.enabled
-      await update($, band, cur => ({ ...cur, mode: 'on' as const, enabled: true }))
+      await update($, band, cur => ({
+        ...cur,
+        mode: 'on' as const,
+        enabled: true,
+        capuPrevSpot: cur.capuSpot ?? 0,
+        capuTick: (cur.capuTick ?? 0) + 1,
+      }))
       if (wasDisabled && root) {
         await $.process.run([pqBin, 'enable', root]).catch(() => undefined)
       }
@@ -205,6 +215,15 @@ export const register: Register = on => {
     }
 
     const refreshNow = async () => {
+      await update($, band, cur => {
+        const prev = cur.capuSpot ?? 0
+        return {
+          ...cur,
+          capuPrevSpot: prev,
+          capuSpot: nextCapuSpot(prev),
+          capuTick: (cur.capuTick ?? 0) + 1,
+        }
+      })
       const pqBin = await resolvePqBin($)
       await $.process.run([pqBin, 'flush']).catch(() => undefined)
       await syncBand($, true).catch(() => {})
@@ -223,6 +242,18 @@ export const register: Register = on => {
         mine
       )
 
+    let capuRail: ReturnType<typeof Box> | undefined
+    if (e.surface === 'desktop') {
+      const { Svg } = $.ui.resolve(e)
+      const isOff = b.mode === 'off'
+      capuRail = (
+        <Svg
+          source={buildCapuRailSvg(b.capuSpot, b.capuPrevSpot, b.capuTick, isOff)}
+          alt={capuAltText(b.capuSpot, isOff)}
+        />
+      )
+    }
+
     if (!b.details) {
       const craftStr = b.overallScore !== null ? `Craft ${b.overallScore}` : 'Craft --'
       const effStr = b.efficiencyScore !== null ? `Eff ${b.efficiencyScore}` : 'Eff --'
@@ -232,27 +263,30 @@ export const register: Register = on => {
       const turnsStr = fmtTurns(b.turnsToGreen)
 
       return stack(
-        <Box flexDirection="row" alignItems="center" gap={2} width={width}>
-          <Button key="pq-mode" plain onPress={toggleDetails}>
-            <Text color={b.mode === 'off' ? 'inactive' : 'suggestion'}>●</Text> {MODE_LABELS[b.mode]}
-          </Button>
-          {b.mode === 'off' ? (
-            <Text dimColor>{b.projectName || 'project'} paused</Text>
-          ) : (
-            <Box flexDirection="row" alignItems="center" gap={2}>
-              <Text bold color={scoreTone(b.overallScore)}>
-                {craftStr}
-              </Text>
-              <Text color={scoreTone(b.efficiencyScore)}>{effStr}</Text>
-              {cacheStr !== '' ? <Text dimColor>{cacheStr}</Text> : undefined}
-              <Text color={healthTone(b.threadStatus)}>{ctxStr}</Text>
-              {aiStr !== '' ? <Text dimColor>{aiStr}</Text> : undefined}
-              {turnsStr !== '' ? <Text dimColor>{turnsStr}</Text> : undefined}
-            </Box>
-          )}
-          <Box flexGrow={1} />
-          <Button key="pq-refresh" plain label="Refresh" onPress={refreshNow} />
-          <Button key="pq-toggle" plain label="▾" onPress={toggleDetails} />
+        <Box flexDirection="column" width={width}>
+          {capuRail}
+          <Box flexDirection="row" alignItems="center" gap={2} width={width}>
+            <Button key="pq-mode" plain onPress={toggleDetails}>
+              <Text color={b.mode === 'off' ? 'inactive' : 'suggestion'}>●</Text> {MODE_LABELS[b.mode]}
+            </Button>
+            {b.mode === 'off' ? (
+              <Text dimColor>{b.projectName || 'project'} paused</Text>
+            ) : (
+              <Box flexDirection="row" alignItems="center" gap={2}>
+                <Text bold color={scoreTone(b.overallScore)}>
+                  {craftStr}
+                </Text>
+                <Text color={scoreTone(b.efficiencyScore)}>{effStr}</Text>
+                {cacheStr !== '' ? <Text dimColor>{cacheStr}</Text> : undefined}
+                <Text color={healthTone(b.threadStatus)}>{ctxStr}</Text>
+                {aiStr !== '' ? <Text dimColor>{aiStr}</Text> : undefined}
+                {turnsStr !== '' ? <Text dimColor>{turnsStr}</Text> : undefined}
+              </Box>
+            )}
+            <Box flexGrow={1} />
+            <Button key="pq-refresh" plain label="Refresh" onPress={refreshNow} />
+            <Button key="pq-toggle" plain label="▾" onPress={toggleDetails} />
+          </Box>
         </Box>,
       )
     }
@@ -318,6 +352,7 @@ export const register: Register = on => {
 
     return stack(
       <Box flexDirection="column" width={width} gap={e.surface === 'desktop' ? 1 : 0}>
+        {capuRail}
         <Box flexDirection="row" alignItems="center" gap={1}>
           {BAND_MODES.map(m => (
             <Button

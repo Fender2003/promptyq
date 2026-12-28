@@ -40,6 +40,9 @@ export type PromptyQBandState = {
   habits: HabitScore[]
   mastery: PromptyQMastery
   updatedAt: number
+  capuSpot: number
+  capuPrevSpot: number
+  capuTick: number
 }
 
 declare module 'claude-code' {

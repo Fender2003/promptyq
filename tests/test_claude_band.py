@@ -29,7 +29,7 @@ def test_plugin_manifest_wires_claude_band_module() -> None:
     assert marketplace_json["plugins"][0]["version"] == plugin_json["version"]
     assert band_hook == {"hooks": {}, "modules": ["./band/register.tsx"]}
 
-    for rel in ("hooks/band/types.d.ts", "hooks/band/metrics.ts", "hooks/band/register.tsx"):
+    for rel in ("hooks/band/types.d.ts", "hooks/band/metrics.ts", "hooks/band/capu.ts", "hooks/band/register.tsx"):
         target = REPO_ROOT / rel
         assert target.is_file(), f"Missing plugin band file: {rel}"
 
@@ -37,6 +37,7 @@ def test_plugin_manifest_wires_claude_band_module() -> None:
     assert "on('ui.render', { component: 'AbovePrompt' }" in reg_src
     assert "e.surface === 'desktop'" in reg_src
     assert "buildBandSvg(" in reg_src
+    assert "buildCapuRailSvg(" in reg_src
     assert 'label="Refresh"' in reg_src
     assert 'label="▾"' in reg_src and 'label="▴"' in reg_src
     for removed in ('label="Score"', 'label="Audit"', 'label="App"', 'label="Compact"', 'label="Details"'):
