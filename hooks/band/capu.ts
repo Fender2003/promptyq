@@ -6,12 +6,14 @@
 //    action completes (fill="freeze", repeatCount="1"), Capu sits peacefully perched
 //    on the branch with only a subtle natural blink (~5.5s).
 // 2. Spatial continuity: every manual Refresh starts from the EXACT pixel perch and
-//    seated pose where Capu already is (prevSpot) and physically moves to curSpot:
-//      0 -> 1 : Foot-locked 2-bone IK nimble arboreal tree-creep along the curved bark
-//      1 -> 2 : Athletic ballistic canopy leap (deep crouch + branch dip -> gravity arc
-//               -> forelimbs-first catch + branch bounce + fluttering impact leaves)
-//      2 -> 3 : Leafy liana vine grab, outstretched-arm pendulum swing & dismount
-//      3 -> 0 : Agile canopy lope + wide central liana vine sweep back to perch 0
+//    seated pose where Capu already is (prevSpot) and physically moves to curSpot
+//    along a natural 6-step ping-pong across 4 canopy perches (zero rushed runs!):
+//      0 -> 1 : Foot-locked 2-bone IK arboreal tree-creep right (P1 -> P2)
+//      1 -> 2 : Athletic ballistic canopy leap right (P2 -> P3)
+//      2 -> 3 : Leafy liana vine grab & pendulum swing right (P3 -> P4, turns left)
+//      3 -> 4 : Foot-locked 2-bone IK arboreal tree-creep left (P4 -> P3)
+//      4 -> 5 : Athletic ballistic canopy leap left (P3 -> P2)
+//      5 -> 0 : Leafy liana vine grab & pendulum swing left (P2 -> P1, turns right)
 // 3. Pure SVG 1.1 SMIL (<animate attributeName="d"> + nested pivot <g>), zero JS,
 //    zero CSS transform-box quirks, zero additive="sum".
 
@@ -31,6 +33,8 @@ export const CAPU_SPOTS: readonly CapuPerch[] = [
   { xFrac: 0.395, facing: 1, label: 'perched on the left-center branch' },
   { xFrac: 0.65, facing: 1, label: 'perched on the right-center branch' },
   { xFrac: 0.85, facing: -1, label: 'perched on the right fork' },
+  { xFrac: 0.65, facing: -1, label: 'perched on the right-center branch' },
+  { xFrac: 0.395, facing: -1, label: 'perched on the left-center branch' },
 ]
 
 export function normalizeCapuSpot(index: number): number {
@@ -1213,7 +1217,8 @@ function renderCapuFromPoses(
       bodyD: body,
       mantleD: mantle,
       neckPos: `${f1(neckX)},${f1(neckY)}`,
-      headAng: f1(p.headAngle),
+      // Multiply by p.dir so negative headAngle always pitches nose UP whether facing right or left
+      headAng: f1(p.headAngle * p.dir),
       shadowCx: f1(p.shadowX),
       shadowCy: f1(shadowY),
       shadowRx: f1(15.0 * p.shadowScale),
@@ -1418,18 +1423,18 @@ export function buildCapuRailSvg(
   let poses: CapuPose[]
   let durSec: number
 
-  if (prevIdx === 0 && curIdx === 1) {
+  if ((prevIdx === 0 && curIdx === 1) || (prevIdx === 3 && curIdx === 4)) {
     poses = sampleCreepTransition(prevX, curX, safeW, moveDir)
-    durSec = 2.5
-  } else if (prevIdx === 1 && curIdx === 2) {
+    durSec = prevIdx === 3 ? 2.3 : 2.5
+  } else if ((prevIdx === 1 && curIdx === 2) || (prevIdx === 4 && curIdx === 5)) {
     poses = sampleLeapTransition(prevX, curX, safeW, moveDir)
     durSec = 2.2
-  } else if (prevIdx === 2 && curIdx === 3) {
+  } else if ((prevIdx === 2 && curIdx === 3) || (prevIdx === 5 && curIdx === 0)) {
     poses = sampleVineSwingTransition(prevX, curX, safeW, moveDir)
     durSec = 2.5
   } else if (Math.abs(curX - prevX) > safeW * 0.45) {
     poses = sampleLongReturnTransition(prevX, curX, safeW, moveDir)
-    durSec = 2.9
+    durSec = 4.2
   } else {
     poses = sampleCreepTransition(prevX, curX, safeW, moveDir)
     durSec = 2.4

@@ -185,10 +185,10 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
   })
 
   test('Capu mascot sits calmly at rest, moves continuously from prevSpot to curSpot on refresh with fill=freeze, and sleeps in place when off', () => {
-    expect(CAPU_SPOTS.length).toBe(4)
+    expect(CAPU_SPOTS.length).toBe(6)
     expect(nextCapuSpot(0)).toBe(1)
-    expect(nextCapuSpot(3)).toBe(0)
-    expect(normalizeCapuSpot(-1)).toBe(3)
+    expect(nextCapuSpot(5)).toBe(0)
+    expect(normalizeCapuSpot(-1)).toBe(5)
     expect(normalizeCapuSpot(Number.NaN)).toBe(0)
     expect(normalizeCapuSpot(Number.POSITIVE_INFINITY)).toBe(0)
 
@@ -199,30 +199,38 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
     expect(idleSvg).not.toContain('additive="sum"')
     expect(idleSvg).not.toContain('>z<')
 
-    // 0 -> 1: Tree-creeping stalk (one-shot fill="freeze", repeatCount="1")
+    // Forward: 0->1 creep right, 1->2 leap right, 2->3 vine right (turns left)
     const creepSvg = buildCapuRailSvg(1, 0, 1, false)
     expect(creepSvg).toContain('fill="freeze" repeatCount="1"')
     expect(creepSvg).toContain('<animate attributeName="d"')
     expect(creepSvg).not.toContain('NaN')
     expect(creepSvg).not.toContain('Infinity')
 
-    // 1 -> 2: Ballistic leap with branch deflection
     const leapSvg = buildCapuRailSvg(2, 1, 2, false, Number.NaN)
     expect(leapSvg).toContain('width="720"')
     expect(leapSvg).toContain('dur="2.2s"')
     expect(leapSvg).not.toContain('NaN')
 
-    // 2 -> 3: Vine swing transition + clean end-perch turn
     const vineSvg = buildCapuRailSvg(3, 2, 3, false)
     expect(vineSvg).toContain('stroke="#3f8f54"')
     expect(vineSvg).toContain('calcMode="discrete"')
     expect(capuAltText(3, false)).toContain('Capu')
 
-    // 3 -> 0: Long canopy return swing back to perch 0
-    const returnSvg = buildCapuRailSvg(0, 3, 4, false)
-    expect(returnSvg).toContain('dur="2.9s"')
-    expect(returnSvg).toContain('stroke="#3f8f54"')
-    expect(returnSvg).not.toContain('NaN')
+    // Return ping-pong (natural pace, zero fast sprint): 3->4 creep left, 4->5 leap left, 5->0 vine left (turns right)
+    const creepBackSvg = buildCapuRailSvg(4, 3, 4, false)
+    expect(creepBackSvg).toContain('dur="2.3s"')
+    expect(creepBackSvg).toContain('fill="freeze" repeatCount="1"')
+    expect(creepBackSvg).not.toContain('NaN')
+
+    const leapBackSvg = buildCapuRailSvg(5, 4, 5, false)
+    expect(leapBackSvg).toContain('dur="2.2s"')
+    expect(leapBackSvg).not.toContain('NaN')
+
+    const vineBackSvg = buildCapuRailSvg(0, 5, 6, false)
+    expect(vineBackSvg).toContain('dur="2.5s"')
+    expect(vineBackSvg).toContain('stroke="#3f8f54"')
+    expect(vineBackSvg).toContain('calcMode="discrete"')
+    expect(vineBackSvg).not.toContain('NaN')
 
     // Boundary width & NaN/Infinity tick & spot guards (including exact narrow valid width=260)
     const boundarySvg = buildCapuRailSvg(Number.NaN, -5, 5, false, 200)
@@ -241,9 +249,9 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
     const infTickSvg = buildCapuRailSvg(1, 0, Number.POSITIVE_INFINITY, false)
     expect(infTickSvg).not.toContain('fill="freeze"')
 
-    // Every <animate attributeName="d"> across all 4 transitions must keep identical SVG path command topology & keyTimes length
+    // Every <animate attributeName="d"> across all 6 ping-pong transitions must keep identical SVG path command topology & keyTimes length
     const cmdSeq = (d: string) => d.replace(/[^A-Za-z]/g, '')
-    for (const svg of [creepSvg, leapSvg, vineSvg, returnSvg]) {
+    for (const svg of [creepSvg, leapSvg, vineSvg, creepBackSvg, leapBackSvg, vineBackSvg]) {
       const pathAnimRe = /<path(?![^>]*\/>)[^>]*\sd="([^"]+)"[^>]*><animate attributeName="d" values="([^"]+)" keyTimes="([^"]+)"/g
       let matched = 0
       for (const m of svg.matchAll(pathAnimRe)) {
