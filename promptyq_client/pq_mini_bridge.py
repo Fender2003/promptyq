@@ -27,6 +27,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from . import __version__
 from .pq_hooks import is_safe_endpoint, resolve_server_url, resolve_token
 from .pq_sessions import discover_sessions, evaluate_session_local
 
@@ -221,6 +222,9 @@ class MiniLoopbackBridge:
                     return
 
                 target = f"{bridge.upstream_url}{self.path}"
+                if parsed.path.rstrip("/") == "/mini" and "client_version=" not in parsed.query:
+                    sep = "&" if "?" in target else "?"
+                    target = f"{target}{sep}client_version={__version__}"
                 fwd_headers: Dict[str, str] = {}
                 for k, v in self.headers.items():
                     kl = k.lower()
