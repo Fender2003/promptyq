@@ -475,6 +475,7 @@ def test_mini_loopback_bridge_local_sessions_and_csrf(tmp_path: Path, monkeypatc
     bridge = MiniLoopbackBridge("https://v3.92-5-14-65.sslip.io", home_dir=fake_home, token="")
     url = bridge.start()
     try:
+        # Verify loopback bridge automatically attaches client_version on /mini so Solo Launch Gate returns 200
         with urllib.request.urlopen(f"{url}/api/v3/me/local-sessions?days=365", timeout=5) as resp:
             assert resp.status == 200
             data = json.loads(resp.read().decode("utf-8"))
@@ -518,6 +519,44 @@ def test_mini_loopback_bridge_local_sessions_and_csrf(tmp_path: Path, monkeypatc
             assert err.code == 403
     finally:
         bridge.stop()
+
+    # Deterministic local upstream check: bridge injects client_version on /mini and forces Accept-Encoding: identity
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import threading
+
+    seen: dict = {}
+
+    class _StubUpstream(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_GET(self):
+            seen["path"] = self.path
+            seen["ae"] = self.headers.get("Accept-Encoding")
+            body = b"<html>ok</html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    upstream = HTTPServer(("127.0.0.1", 0), _StubUpstream)
+    u_thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+    u_thread.start()
+    u_port = upstream.server_address[1]
+    bridge2 = MiniLoopbackBridge(f"http://127.0.0.1:{u_port}", home_dir=fake_home, token="")
+    url2 = bridge2.start()
+    try:
+        req_mini = urllib.request.Request(f"{url2}/mini", headers={"Accept-Encoding": "gzip, br"})
+        with urllib.request.urlopen(req_mini, timeout=5) as resp:
+            assert resp.status == 200
+            assert resp.read() == b"<html>ok</html>"
+        assert "client_version=" in seen.get("path", "")
+        assert seen.get("ae") == "identity"
+    finally:
+        bridge2.stop()
+        upstream.shutdown()
+        upstream.server_close()
 
 
 def test_registry_preserves_evaluated_sessions_and_cursor_hook_mapping(tmp_path: Path, monkeypatch) -> None:

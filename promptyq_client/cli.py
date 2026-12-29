@@ -3008,7 +3008,10 @@ def _cmd_mini(args: argparse.Namespace, st: _Style) -> int:
         )
         return 2
 
-    q_parts = [f"project={quote(str(proj['id']), safe='')}"]
+    q_parts = [
+        f"project={quote(str(proj['id']), safe='')}",
+        f"client_version={quote(__version__, safe='')}",
+    ]
     session_arg = str(getattr(args, "session", "") or "").strip()
     if session_arg:
         q_parts.append(f"session={quote(session_arg, safe='')}")
