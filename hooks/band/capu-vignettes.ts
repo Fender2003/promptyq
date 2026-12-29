@@ -247,7 +247,7 @@ export function renderStaticRestProp(
 
 /**
  * Renders the crisp vector props for the chosen vignette (both backProps behind Capu
- * and frontProps in front of Capu). Every animated value aligns 1:1 with `keyTimesStr`.
+ * and frontProps in front of Capu). Every animated value aligns 1:1 with `poses`.
  */
 export function renderVignetteProps(
   vignette: CapuVignette,
@@ -258,7 +258,6 @@ export function renderVignetteProps(
   dir: 1 | -1,
   endStance: CapuStance,
   dur: string,
-  keyTimesStr: string,
 ): { backProps: string; frontProps: string } {
   const n = poses.length
   if (n < 2) return { backProps: '', frontProps: '' }
@@ -276,13 +275,13 @@ export function renderVignetteProps(
     scaleList?: readonly string[],
   ): string => {
     const sc = scaleList
-      ? `<g><animateTransform attributeName="transform" type="scale" values="${scaleList.join(';')}" keyTimes="${keyTimesStr}" dur="${dur}" fill="freeze" repeatCount="1"/>${inner}</g>`
+      ? `<g><animateTransform attributeName="transform" type="scale" values="${scaleList.join(';')}" dur="${dur}" fill="freeze" repeatCount="1"/>${inner}</g>`
       : inner
     return (
       `<g opacity="${opList[0]}">` +
-      `<animate attributeName="opacity" values="${opList.join(';')}" keyTimes="${keyTimesStr}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
+      `<animate attributeName="opacity" values="${opList.join(';')}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
       `<g transform="translate(${posList[0]})">` +
-      `<animateTransform attributeName="transform" type="translate" values="${posList.join(';')}" keyTimes="${keyTimesStr}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
+      `<animateTransform attributeName="transform" type="translate" values="${posList.join(';')}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
       sc +
       `</g></g>`
     )
@@ -341,7 +340,7 @@ export function renderVignetteProps(
       }
       const rotWrapped =
         `<g>` +
-        `<animateTransform attributeName="transform" type="rotate" values="${rots.join(';')}" keyTimes="${keyTimesStr}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
+        `<animateTransform attributeName="transform" type="rotate" values="${rots.join(';')}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
         restPropMarkup('lofi_headphones', dir, endStance, 0) +
         `</g>`
       frontProps += animGroup(pos, ops, rotWrapped)
@@ -697,7 +696,7 @@ export function renderVignetteProps(
       }
       backProps +=
         `<g opacity="${stemOps[0]}">` +
-        `<animate attributeName="opacity" values="${stemOps.join(';')}" keyTimes="${keyTimesStr}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
+        `<animate attributeName="opacity" values="${stemOps.join(';')}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
         `<line x1="${f1(twigX)}" y1="${f1(branchYWithFlex(twigX, width, twigX, 0))}" x2="${f1(twigX)}" y2="${f1(hangY - 3)}" stroke="#4e8f5c" stroke-width="1.4" stroke-linecap="round"/>` +
         `</g>`
       frontProps += animGroup(

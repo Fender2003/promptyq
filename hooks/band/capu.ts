@@ -69,6 +69,10 @@ export {
 }
 export const CAPU_ACTIONS: readonly CapuManeuver[] = CAPU_MANEUVERS
 
+// Claude Desktop's AbovePrompt <Svg> validator rejects source strings > 131,072 chars (128 KiB).
+// Keep an explicit safety ceiling strictly below that limit so Capu can never cause AbovePrompt to fail closed.
+export const MAX_CAPU_SVG_CHARS = 120_000
+
 export function normalizeCapuSpot(index: number): number {
   const n = CAPU_SPOTS.length
   if (!Number.isFinite(index)) return 0
@@ -188,7 +192,7 @@ export function buildCapuRailSvg(
   const restFacing: 1 | -1 = curIdx === 0 && safeNonNegTick(tick) > 0 ? -1 : curSpot.facing
 
   if (isOff) {
-    const { canopyBack, branchMid } = renderBranchLayer(safeW, null, 0, '0', false)
+    const { canopyBack, branchMid } = renderBranchLayer(safeW, null, 0, false)
     const sleeper = renderSleepingCapu(curX, safeW, restFacing, curStance)
     const ties = isHangingStance(curStance) ? renderOffHammockHint(curX, safeW) : ''
     return (
@@ -202,16 +206,14 @@ export function buildCapuRailSvg(
     )
   }
 
-  const hasTransition = Number.isFinite(tick) && tick > 0 && prevIdx !== curIdx
-  if (!hasTransition) {
+  const renderIdleSvg = (): string => {
     const idlePose = restingPoseForStance(curStance, curX, safeW, restFacing)
     const idleVignette = tick > 0 ? selectCapuVignette(tick, opts) : 'none_pure_nature'
-    const { canopyBack, branchMid } = renderBranchLayer(safeW, null, 0, '0', celebratory)
+    const { canopyBack, branchMid } = renderBranchLayer(safeW, null, 0, celebratory)
     const { backLayer, frontLayer } = renderCapuScene(
       [idlePose],
       safeW,
       0,
-      '0',
       alert,
       celebratory,
       idleVignette,
@@ -230,6 +232,11 @@ export function buildCapuRailSvg(
     )
   }
 
+  const hasTransition = Number.isFinite(tick) && tick > 0 && prevIdx !== curIdx
+  if (!hasTransition) {
+    return renderIdleSvg()
+  }
+
   const plan = selectCapuScene(curIdx, prevIdx, tick, opts)
   const moveDir: 1 | -1 = curX >= prevX ? 1 : -1
   const { poses, durSec } = sampleManeuver(
@@ -244,26 +251,16 @@ export function buildCapuRailSvg(
 
   applyVignetteChoreography(poses, plan.vignette, plan.endStance, curX, safeW)
 
-  const keyTimesStr = poses
-    .map((_, idx) => {
-      if (idx === 0) return '0'
-      if (idx === poses.length - 1) return '1'
-      return String(Math.round((idx / (poses.length - 1)) * 1000) / 1000)
-    })
-    .join(';')
-
   const { canopyBack, branchMid, impactLeaves } = renderBranchLayer(
     safeW,
     poses,
     durSec,
-    keyTimesStr,
     celebratory,
   )
   const { backLayer, frontLayer } = renderCapuScene(
     poses,
     safeW,
     durSec,
-    keyTimesStr,
     alert,
     celebratory,
     plan.vignette,
@@ -272,7 +269,7 @@ export function buildCapuRailSvg(
     curX,
   )
 
-  return (
+  const animatedSvg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${safeW}" height="${HEIGHT}" viewBox="0 0 ${safeW} ${HEIGHT}">` +
     defs +
     canopyBack +
@@ -281,5 +278,10 @@ export function buildCapuRailSvg(
     frontLayer +
     impactLeaves +
     `</svg>`
-  )
+
+  // Defense-in-depth: never return an SVG that exceeds Claude Desktop's 128 KiB <Svg> limit.
+  if (animatedSvg.length > MAX_CAPU_SVG_CHARS) {
+    return renderIdleSvg()
+  }
+  return animatedSvg
 }
