@@ -94,7 +94,9 @@
   let currentActionCmd = "";
   let copyResetTimer = null;
   let sessionDrawerOpen = false;
-  let selectedAgentFilter = "all";
+  let selectedAgentFilter = "recents";
+  let visibleSessionLimit = 5;
+  let sessionScrollWired = false;
   let lastRenderedState = null;
 
   function renderSessionPicker(state) {
@@ -104,48 +106,77 @@
       el.sessionsToggleBtn.setAttribute("aria-expanded", sessionDrawerOpen ? "true" : "false");
       el.sessionsToggleBtn.textContent = sessionDrawerOpen ? "\u25b4" : "\u25be";
     }
-    if (!sessionDrawerOpen) return;
+    if (!sessionDrawerOpen) {
+      visibleSessionLimit = 5;
+      return;
+    }
 
-    const agents = Array.isArray(state.detectedAgents)
-      ? state.detectedAgents.filter(function (a) { return a && (a.detected || a.session_count > 0); })
-      : [];
     const sessions = Array.isArray(state.availableSessions) ? state.availableSessions : [];
+    const agents = Array.isArray(state.detectedAgents)
+      ? state.detectedAgents.filter(function (a) { return a && a.session_count > 0; })
+      : [];
+    if (selectedAgentFilter !== "recents" && !agents.some(function (a) { return a.id === selectedAgentFilter; })) {
+      selectedAgentFilter = "recents";
+    }
 
     clearNode(el.agentChipsRow);
-    const allChip = document.createElement("button");
-    allChip.type = "button";
-    allChip.className = "mini-agent-chip" + (selectedAgentFilter === "all" ? " is-active" : "");
-    allChip.textContent = "All (" + sessions.length + ")";
-    allChip.addEventListener("click", function () {
-      selectedAgentFilter = "all";
+    const recentsChip = document.createElement("button");
+    recentsChip.type = "button";
+    recentsChip.className = "mini-agent-chip" + (selectedAgentFilter === "recents" ? " is-active" : "");
+    recentsChip.textContent = "Recents";
+    recentsChip.addEventListener("click", function () {
+      selectedAgentFilter = "recents";
+      visibleSessionLimit = 5;
       if (lastRenderedState) renderSessionPicker(lastRenderedState);
     });
-    el.agentChipsRow.appendChild(allChip);
+    el.agentChipsRow.appendChild(recentsChip);
 
     agents.forEach(function (ag) {
       const chip = document.createElement("button");
       chip.type = "button";
       chip.className = "mini-agent-chip" + (selectedAgentFilter === ag.id ? " is-active" : "");
-      chip.textContent = (ag.short_label || ag.label || ag.id) + (ag.session_count > 0 ? " " + ag.session_count : "");
+      chip.textContent = ag.short_label || ag.label || ag.id;
       chip.addEventListener("click", function () {
         selectedAgentFilter = ag.id;
+        visibleSessionLimit = 5;
         if (lastRenderedState) renderSessionPicker(lastRenderedState);
       });
       el.agentChipsRow.appendChild(chip);
     });
 
-    const filtered = selectedAgentFilter === "all"
+    const filtered = selectedAgentFilter === "recents"
       ? sessions
       : sessions.filter(function (s) { return String(s.agent || "").toLowerCase() === selectedAgentFilter; });
+
+    if (!sessionScrollWired) {
+      sessionScrollWired = true;
+      el.sessionsList.addEventListener("scroll", function () {
+        if (!lastRenderedState) return;
+        const all = Array.isArray(lastRenderedState.availableSessions) ? lastRenderedState.availableSessions : [];
+        const curFiltered = selectedAgentFilter === "recents"
+          ? all
+          : all.filter(function (s) { return String(s.agent || "").toLowerCase() === selectedAgentFilter; });
+        if (
+          visibleSessionLimit < curFiltered.length &&
+          el.sessionsList.scrollTop + el.sessionsList.clientHeight >= el.sessionsList.scrollHeight - 24
+        ) {
+          const prevTop = el.sessionsList.scrollTop;
+          visibleSessionLimit = Math.min(curFiltered.length, visibleSessionLimit + 5);
+          renderSessionPicker(lastRenderedState);
+          el.sessionsList.scrollTop = prevTop;
+        }
+      });
+    }
 
     clearNode(el.sessionsList);
     if (filtered.length === 0) {
       const empty = document.createElement("p");
       empty.className = "mini-hint";
-      empty.textContent = "No recent local sessions detected for this agent.";
+      empty.textContent = "No recent local sessions detected.";
       el.sessionsList.appendChild(empty);
     } else {
-      filtered.slice(0, 20).forEach(function (s) {
+      const pageSlice = filtered.slice(0, Math.max(5, visibleSessionLimit));
+      pageSlice.forEach(function (s) {
         const btn = document.createElement("button");
         btn.type = "button";
         const isActive = state.selectedSessionId && s.session_id === state.selectedSessionId;
@@ -155,11 +186,14 @@
         title.textContent = s.title || s.session_id;
         const meta = document.createElement("span");
         meta.className = "mini-session-meta";
-        meta.textContent = (s.agent_label || s.agent) + " \u00b7 " + (s.project_name || "General / Scratch") + " \u00b7 " + (s.prompt_count || 0) + "p";
+        const projLabel = s.project_name === "General / Scratch" ? "Scratch" : (s.project_name || "Scratch");
+        const prefix = selectedAgentFilter === "recents" ? ((s.agent_label || s.agent) + " \u00b7 ") : "";
+        meta.textContent = prefix + projLabel + " \u00b7 " + (s.prompt_count || 0) + "p";
         btn.appendChild(title);
         btn.appendChild(meta);
         btn.addEventListener("click", function () {
           sessionDrawerOpen = false;
+          visibleSessionLimit = 5;
           vscode.postMessage({
             type: "selectSession",
             agent: s.agent,
@@ -172,6 +206,20 @@
         });
         el.sessionsList.appendChild(btn);
       });
+      const remaining = filtered.length - pageSlice.length;
+      if (remaining > 0) {
+        const moreBtn = document.createElement("button");
+        moreBtn.type = "button";
+        moreBtn.className = "mini-session-load-more";
+        moreBtn.textContent = "Load more (" + remaining + " more)";
+        moreBtn.addEventListener("click", function () {
+          const prevTop = el.sessionsList.scrollTop;
+          visibleSessionLimit = Math.min(filtered.length, visibleSessionLimit + 5);
+          renderSessionPicker(state);
+          el.sessionsList.scrollTop = prevTop;
+        });
+        el.sessionsList.appendChild(moreBtn);
+      }
     }
 
     if (el.clearSessionBtn) {
@@ -949,6 +997,7 @@
   /* Event Wiring */
   el.sessionsToggleBtn?.addEventListener("click", function () {
     sessionDrawerOpen = !sessionDrawerOpen;
+    visibleSessionLimit = 5;
     if (sessionDrawerOpen) {
       vscode.postMessage({ type: "listAgentsAndSessions" });
     }
@@ -963,6 +1012,7 @@
   });
   el.clearSessionBtn?.addEventListener("click", function () {
     sessionDrawerOpen = false;
+    visibleSessionLimit = 5;
     vscode.postMessage({ type: "clearSession" });
   });
   el.refreshBtn?.addEventListener("click", function () {

@@ -1104,9 +1104,9 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
         blurView.blendingMode = .behindWindow
         blurView.state = .active
         blurView.layer?.backgroundColor = NSColor(
-            srgbRed: 11.0 / 255.0,
-            green: 17.0 / 255.0,
-            blue: 32.0 / 255.0,
+            srgbRed: 26.0 / 255.0,
+            green: 25.0 / 255.0,
+            blue: 24.0 / 255.0,
             alpha: 0.96
         ).cgColor
 
@@ -1137,9 +1137,9 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
         wv.uiDelegate = self
         wv.setValue(false, forKey: "drawsBackground")
         wv.underPageBackgroundColor = NSColor(
-            srgbRed: 11.0 / 255.0,
-            green: 17.0 / 255.0,
-            blue: 32.0 / 255.0,
+            srgbRed: 26.0 / 255.0,
+            green: 25.0 / 255.0,
+            blue: 24.0 / 255.0,
             alpha: 1.0
         )
 
@@ -2633,25 +2633,25 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
           <meta charset="utf-8">
           <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';">
           <style>
-            body { margin: 0; padding: 16px 12px; font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: transparent; color: #eceef2; font-size: 12.5px; line-height: 1.5; }
-            .card { padding: 14px; border-radius: 10px; background: rgba(11, 17, 32, 0.94); border: 1px solid rgba(93, 146, 220, 0.18); }
-            h1 { margin: 0 0 6px; font-size: 13.5px; font-weight: 600; color: #f5f6f8; }
-            p { margin: 0 0 10px; color: #9aa0ab; word-break: break-word; }
-            code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #d4d8e0; background: rgba(255, 255, 255, 0.06); padding: 1px 4px; border-radius: 4px; }
-            .hint { margin: 0 0 10px; padding: 6px 8px; border-radius: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #d4d8e0; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.08); }
+            body { margin: 0; padding: 16px 12px; font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: transparent; color: #ecebe6; font-size: 12.5px; line-height: 1.5; }
+            .card { padding: 14px; border-radius: 10px; background: rgba(35, 34, 32, 0.96); border: 1px solid rgba(255, 255, 250, 0.10); }
+            h1 { margin: 0 0 6px; font-size: 13.5px; font-weight: 600; color: #f5f4ef; }
+            p { margin: 0 0 10px; color: #a3a098; word-break: break-word; }
+            code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #e3e1da; background: rgba(255, 255, 250, 0.06); padding: 1px 4px; border-radius: 4px; }
+            .hint { margin: 0 0 10px; padding: 6px 8px; border-radius: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #e3e1da; background: rgba(255, 255, 250, 0.06); border: 1px solid rgba(255, 255, 250, 0.09); }
             .actions { display: flex; gap: 8px; margin-top: 12px; }
             a { display: inline-block; padding: 6px 11px; border-radius: 7px; text-decoration: none; font-weight: 600; font-size: 12px; }
-            .primary { background: #eceef2; color: #111317; }
-            .secondary { background: rgba(255, 255, 255, 0.06); color: #e5e7eb; border: 1px solid rgba(255, 255, 255, 0.12); }
+            .primary { background: #d97757; color: #1a1918; }
+            .secondary { background: rgba(255, 255, 250, 0.06); color: #ecebe6; border: 1px solid rgba(255, 255, 250, 0.12); }
             @media (prefers-color-scheme: light) {
-              body { color: #181a1f; }
-              .card { background: rgba(250, 250, 252, 0.94); border-color: rgba(15, 23, 42, 0.1); }
-              h1 { color: #111317; }
-              p { color: #525866; }
-              code { color: #272b34; background: rgba(15, 23, 42, 0.06); }
-              .hint { color: #272b34; background: rgba(15, 23, 42, 0.05); border-color: rgba(15, 23, 42, 0.1); }
-              .primary { background: #181a1f; color: #ffffff; }
-              .secondary { background: rgba(15, 23, 42, 0.05); color: #181a1f; border-color: rgba(15, 23, 42, 0.12); }
+              body { color: #1e1d1b; }
+              .card { background: rgba(255, 255, 255, 0.96); border-color: rgba(30, 29, 27, 0.10); }
+              h1 { color: #1e1d1b; }
+              p { color: #5b5851; }
+              code { color: #2f2d29; background: rgba(30, 29, 27, 0.06); }
+              .hint { color: #2f2d29; background: rgba(30, 29, 27, 0.05); border-color: rgba(30, 29, 27, 0.10); }
+              .primary { background: #c96442; color: #ffffff; }
+              .secondary { background: rgba(30, 29, 27, 0.05); color: #1e1d1b; border-color: rgba(30, 29, 27, 0.12); }
             }
           </style>
         </head>
