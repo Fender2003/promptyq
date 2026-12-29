@@ -95,6 +95,28 @@ def _normalize_registry(raw: Any) -> Dict[str, Any]:
     }
     if "initialized" in raw:
         out["initialized"] = bool(raw["initialized"])
+    active_sid = raw.get("active_session_id")
+    if isinstance(active_sid, str) and active_sid.strip():
+        out["active_session_id"] = active_sid.strip()
+    active_ag = raw.get("active_agent")
+    if isinstance(active_ag, str) and active_ag.strip():
+        out["active_agent"] = active_ag.strip()
+    raw_eval_sessions = raw.get("evaluated_sessions")
+    if isinstance(raw_eval_sessions, dict):
+        eval_clean: Dict[str, Dict[str, Any]] = {}
+        for sid, sdata in raw_eval_sessions.items():
+            if not isinstance(sid, str) or not sid.strip() or not isinstance(sdata, dict):
+                continue
+            eval_clean[sid.strip()] = {
+                "session_id": str(sdata.get("session_id") or sid).strip(),
+                "agent": str(sdata.get("agent") or ""),
+                "project_id": str(sdata.get("project_id") or ""),
+                "project_name": str(sdata.get("project_name") or ""),
+                "title": str(sdata.get("title") or ""),
+                "evaluated_at": str(sdata.get("evaluated_at") or ""),
+            }
+        if eval_clean:
+            out["evaluated_sessions"] = eval_clean
     return out
 
 

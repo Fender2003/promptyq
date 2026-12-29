@@ -20,10 +20,12 @@ import {
 } from '../hooks/band/capu'
 import {
   EMPTY_BAND,
+  baseName,
   buildBandCols,
   buildBandSvg,
   healthDisplay,
   healthTone,
+  isScratchWorkspacePath,
   lowestHabit,
   normalizeMode,
   parseScorePayload,
@@ -48,6 +50,34 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
     })
     expect(resolveProjectFromRegistry(reg, '/Users/dhruv/other')).toBeNull()
     expect(resolveProjectFromRegistry('{bad json', '/Users/dhruv/work')).toBeNull()
+  })
+
+  test('isScratchWorkspacePath, baseName, and resolveProjectFromRegistry handle folderless/scratch sessions on macOS and Windows', () => {
+    expect(isScratchWorkspacePath('/Users/dhruv/Library/Application Support/Claude/scratch-workspaces/abc')).toBe(true)
+    expect(isScratchWorkspacePath('C:\\Users\\dhruv\\AppData\\Roaming\\Claude\\scratch-workspaces\\xyz')).toBe(true)
+    expect(isScratchWorkspacePath('/Users/dhruv/.t3/scratch/empty')).toBe(true)
+    expect(isScratchWorkspacePath('/tmp/quick-chat')).toBe(true)
+    expect(isScratchWorkspacePath('/Users/dhruv/code/promptIQ_3.0')).toBe(false)
+
+    expect(baseName('/Users/dhruv/Library/Application Support/Claude/scratch-workspaces/abc')).toBe('General / Scratch')
+    expect(baseName('C:\\Users\\dhruv\\code\\promptIQ_3.0')).toBe('promptIQ_3.0')
+
+    const reg = JSON.stringify({
+      projects: {
+        'general-scratch': { id: 'general-scratch', name: 'General / Scratch', path: '', enabled: true },
+        p2: { id: 'p2', name: 'wayfarer', path: '/Users/dhruv/work/wayfarer', enabled: true },
+      },
+    })
+    const scratchHit = resolveProjectFromRegistry(
+      reg,
+      '/Users/dhruv/Library/Application Support/Claude/scratch-workspaces/session-1'
+    )
+    expect(scratchHit).toEqual({
+      id: 'general-scratch',
+      name: 'General / Scratch',
+      path: '/Users/dhruv/Library/Application Support/Claude/scratch-workspaces/session-1',
+      enabled: true,
+    })
   })
 
   test('parseScorePayload reads both score_cache and full pq score --json payloads', () => {

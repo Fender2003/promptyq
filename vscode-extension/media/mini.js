@@ -41,6 +41,12 @@
     projectTitle: document.getElementById("projectTitle"),
     liveDot: document.getElementById("liveDot"),
     projectSub: document.getElementById("projectSub"),
+    sessionsToggleBtn: document.getElementById("sessionsToggleBtn"),
+    sessionPickerDrawer: document.getElementById("sessionPickerDrawer"),
+    rescanSessionsBtn: document.getElementById("rescanSessionsBtn"),
+    agentChipsRow: document.getElementById("agentChipsRow"),
+    sessionsList: document.getElementById("sessionsList"),
+    clearSessionBtn: document.getElementById("clearSessionBtn"),
     refreshBtn: document.getElementById("refreshBtn"),
     noticeBar: document.getElementById("noticeBar"),
     optInView: document.getElementById("optInView"),
@@ -87,6 +93,91 @@
   let refreshResetTimer = null;
   let currentActionCmd = "";
   let copyResetTimer = null;
+  let sessionDrawerOpen = false;
+  let selectedAgentFilter = "all";
+  let lastRenderedState = null;
+
+  function renderSessionPicker(state) {
+    if (!el.sessionPickerDrawer || !el.agentChipsRow || !el.sessionsList) return;
+    el.sessionPickerDrawer.hidden = !sessionDrawerOpen;
+    if (el.sessionsToggleBtn) {
+      el.sessionsToggleBtn.setAttribute("aria-expanded", sessionDrawerOpen ? "true" : "false");
+      el.sessionsToggleBtn.textContent = sessionDrawerOpen ? "\u25b4" : "\u25be";
+    }
+    if (!sessionDrawerOpen) return;
+
+    const agents = Array.isArray(state.detectedAgents)
+      ? state.detectedAgents.filter(function (a) { return a && (a.detected || a.session_count > 0); })
+      : [];
+    const sessions = Array.isArray(state.availableSessions) ? state.availableSessions : [];
+
+    clearNode(el.agentChipsRow);
+    const allChip = document.createElement("button");
+    allChip.type = "button";
+    allChip.className = "mini-agent-chip" + (selectedAgentFilter === "all" ? " is-active" : "");
+    allChip.textContent = "All (" + sessions.length + ")";
+    allChip.addEventListener("click", function () {
+      selectedAgentFilter = "all";
+      if (lastRenderedState) renderSessionPicker(lastRenderedState);
+    });
+    el.agentChipsRow.appendChild(allChip);
+
+    agents.forEach(function (ag) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "mini-agent-chip" + (selectedAgentFilter === ag.id ? " is-active" : "");
+      chip.textContent = (ag.short_label || ag.label || ag.id) + (ag.session_count > 0 ? " " + ag.session_count : "");
+      chip.addEventListener("click", function () {
+        selectedAgentFilter = ag.id;
+        if (lastRenderedState) renderSessionPicker(lastRenderedState);
+      });
+      el.agentChipsRow.appendChild(chip);
+    });
+
+    const filtered = selectedAgentFilter === "all"
+      ? sessions
+      : sessions.filter(function (s) { return String(s.agent || "").toLowerCase() === selectedAgentFilter; });
+
+    clearNode(el.sessionsList);
+    if (filtered.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "mini-hint";
+      empty.textContent = "No recent local sessions detected for this agent.";
+      el.sessionsList.appendChild(empty);
+    } else {
+      filtered.slice(0, 20).forEach(function (s) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        const isActive = state.selectedSessionId && s.session_id === state.selectedSessionId;
+        btn.className = "mini-session-row" + (isActive ? " is-active" : "");
+        const title = document.createElement("span");
+        title.className = "mini-session-title";
+        title.textContent = s.title || s.session_id;
+        const meta = document.createElement("span");
+        meta.className = "mini-session-meta";
+        meta.textContent = (s.agent_label || s.agent) + " \u00b7 " + (s.project_name || "General / Scratch") + " \u00b7 " + (s.prompt_count || 0) + "p";
+        btn.appendChild(title);
+        btn.appendChild(meta);
+        btn.addEventListener("click", function () {
+          sessionDrawerOpen = false;
+          vscode.postMessage({
+            type: "selectSession",
+            agent: s.agent,
+            sessionId: s.session_id,
+            sourcePath: s.source_path || "",
+            projectId: s.project_id || "",
+            projectName: s.project_name || "",
+            title: s.title || s.session_id
+          });
+        });
+        el.sessionsList.appendChild(btn);
+      });
+    }
+
+    if (el.clearSessionBtn) {
+      el.clearSessionBtn.hidden = !state.selectedSessionId;
+    }
+  }
 
   function clearNode(node) {
     if (!node) return;
@@ -785,6 +876,8 @@
   function render(state) {
     setRefreshing(false);
     if (!state) return;
+    lastRenderedState = state;
+    renderSessionPicker(state);
 
     const tracked = Boolean(state.tracked);
     const coach = state.coachView || {
@@ -854,6 +947,24 @@
   }
 
   /* Event Wiring */
+  el.sessionsToggleBtn?.addEventListener("click", function () {
+    sessionDrawerOpen = !sessionDrawerOpen;
+    if (sessionDrawerOpen) {
+      vscode.postMessage({ type: "listAgentsAndSessions" });
+    }
+    if (lastRenderedState) {
+      renderSessionPicker(lastRenderedState);
+    } else if (el.sessionPickerDrawer) {
+      el.sessionPickerDrawer.hidden = !sessionDrawerOpen;
+    }
+  });
+  el.rescanSessionsBtn?.addEventListener("click", function () {
+    vscode.postMessage({ type: "listAgentsAndSessions" });
+  });
+  el.clearSessionBtn?.addEventListener("click", function () {
+    sessionDrawerOpen = false;
+    vscode.postMessage({ type: "clearSession" });
+  });
   el.refreshBtn?.addEventListener("click", function () {
     setRefreshing(true);
     vscode.postMessage({ type: "refresh" });

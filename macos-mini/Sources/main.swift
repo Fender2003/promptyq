@@ -22,7 +22,7 @@ let DEFAULT_HOSTED_SERVER_URL = "https://v3.92-5-14-65.sslip.io"
 // MARK: - Client Version & Update Helpers
 
 enum ClientVersion {
-    static let defaultVersion = "3.3.11"
+    static let defaultVersion = "3.4.0"
 
     static let current: String = {
         if let raw = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
@@ -111,6 +111,7 @@ enum ServerURLValidator {
     struct LaunchURLOverride: Equatable {
         let serverURL: String
         let projectId: String?
+        let sessionId: String?
     }
 
     static let defaultServerURL = DEFAULT_HOSTED_SERVER_URL
@@ -211,7 +212,15 @@ enum ServerURLValidator {
             .value?
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
-        return LaunchURLOverride(serverURL: normalizedOrigin, projectId: projectId)
+        let sessionId = components.queryItems?
+            .first(where: { item in
+                (item.name == "session" || item.name == "session_id") &&
+                !(item.value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            })?
+            .value?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return LaunchURLOverride(serverURL: normalizedOrigin, projectId: projectId, sessionId: sessionId)
     }
 
     static func isSafeExternalBrowserURL(_ url: URL) -> Bool {
@@ -942,6 +951,9 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
         if let pid = activeProject.projectId, !pid.isEmpty {
             items.append(URLQueryItem(name: "project", value: pid))
         }
+        if let sid = cliLaunchOverride?.sessionId, !sid.isEmpty {
+            items.append(URLQueryItem(name: "session", value: sid))
+        }
         items.append(URLQueryItem(name: "collapsed", value: (drawerState == .collapsed) ? "1" : "0"))
         items.append(URLQueryItem(name: "client_version", value: Self.clientVersion))
         components.queryItems = items
@@ -1109,7 +1121,7 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
-        config.applicationNameForUserAgent = "PromptyQMini/3.3.11"
+        config.applicationNameForUserAgent = "PromptyQMini/3.4.0"
         config.userContentController.add(self, name: "promptyq")
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
 
@@ -2104,6 +2116,107 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
         return true
     }
 
+    private static func runPQJSONCommand(pqPath: String, arguments: [String], timeoutSec: Double) -> [String: Any]? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: pqPath)
+        process.arguments = arguments
+        process.standardInput = FileHandle.nullDevice
+        let outPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = FileHandle.nullDevice
+
+        let exitSemaphore = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in
+            exitSemaphore.signal()
+        }
+        do {
+            try process.run()
+        } catch {
+            process.terminationHandler = nil
+            return nil
+        }
+
+        var outData = Data()
+        let readGroup = DispatchGroup()
+        readGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            readGroup.leave()
+        }
+
+        let waitResult = exitSemaphore.wait(timeout: .now() + timeoutSec)
+        if waitResult != .success {
+            if process.isRunning {
+                process.terminate()
+            }
+            return nil
+        }
+        _ = readGroup.wait(timeout: .now() + 2.0)
+        guard let raw = try? JSONSerialization.jsonObject(with: outData, options: []),
+              let dict = raw as? [String: Any] else {
+            return nil
+        }
+        return dict
+    }
+
+    private func deliverJSONCallbackToWebView(methodName: String, payload: [String: Any]) {
+        guard isMiniLoaded,
+              let wv = webView,
+              let currentURL = wv.url,
+              let base = URL(string: serverURL),
+              ServerURLValidator.originKey(currentURL) == ServerURLValidator.originKey(base),
+              Self.isMiniPath(currentURL.path),
+              let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: []),
+              let jsonString = String(data: jsonData, encoding: .utf8) else {
+            return
+        }
+        let js = "if(window.PQMini&&typeof window.PQMini.\(methodName)==='function'){window.PQMini.\(methodName)(\(jsonString));}"
+        wv.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    private func fetchAndDeliverLocalSessionsCatalog() {
+        let pqPath = Self.findExecutablePQPath()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var result: [String: Any] = ["agents": [], "sessions": []]
+            if let pqBin = pqPath,
+               let parsed = Self.runPQJSONCommand(
+                   pqPath: pqBin,
+                   arguments: ["sessions", "--include-agents", "--days", "90", "--limit", "80", "--json"],
+                   timeoutSec: 15.0
+               ) {
+                result = parsed
+            }
+            DispatchQueue.main.async { [weak self] in
+                self?.deliverJSONCallbackToWebView(methodName: "onLocalSessionsCatalog", payload: result)
+            }
+        }
+    }
+
+    private func evaluateSelectedSessionLocally(agent: String, sessionId: String, sourcePath: String, silent: Bool) {
+        let pqPath = Self.findExecutablePQPath()
+        let targetServer = serverURL
+        let cleanSid = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanAgent = agent.trimmingCharacters(in: .whitespacesAndNewlines)
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var args = ["evaluate-session", "--session-id=\(cleanSid)", "--server=\(targetServer)", "--json"]
+            if !cleanAgent.isEmpty {
+                args.append("--agent=\(cleanAgent)")
+            }
+            var result: [String: Any]
+            if let pqBin = pqPath,
+               var parsed = Self.runPQJSONCommand(pqPath: pqBin, arguments: args, timeoutSec: 45.0) {
+                parsed["silent"] = silent
+                result = parsed
+            } else {
+                result = ["ok": false, "error": "Could not run local pq evaluate-session.", "silent": silent]
+            }
+            DispatchQueue.main.async { [weak self] in
+                self?.deliverJSONCallbackToWebView(methodName: "onSessionEvaluated", payload: result)
+                self?.fetchAndDeliverLocalSessionsCatalog()
+            }
+        }
+    }
+
     @objc private func menuSetServerURL() {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
@@ -2234,6 +2347,20 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
                     self?.openProjectFolderPicker()
                 }
             }
+        case "listAgentsAndSessions":
+            if Self.isMiniPath(frameURL.path) {
+                fetchAndDeliverLocalSessionsCatalog()
+            }
+        case "selectSession":
+            if Self.isMiniPath(frameURL.path) {
+                let agent = (body["agent"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let sessionId = (body["sessionId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let sourcePath = (body["sourcePath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let silent = (body["silent"] as? Bool) ?? false
+                if !sessionId.isEmpty {
+                    evaluateSelectedSessionLocally(agent: agent, sessionId: sessionId, sourcePath: sourcePath, silent: silent)
+                }
+            }
         case "syncLocalTail":
             if Self.isMiniPath(frameURL.path) {
                 syncLocalTranscriptsIfRemote(maxAgeDays: 14, notifyWebViewOnDone: true)
@@ -2278,6 +2405,9 @@ final class PromptyQMiniAppDelegate: NSObject, NSApplicationDelegate, WKNavigati
         if isMiniLoaded, let pendingRemote = pendingRemoteEnabledProject {
             pendingRemoteEnabledProject = nil
             _ = deliverRemoteFolderEnabledToWebView(projectId: pendingRemote.projectId, name: pendingRemote.name)
+        }
+        if isMiniLoaded {
+            fetchAndDeliverLocalSessionsCatalog()
         }
     }
 
