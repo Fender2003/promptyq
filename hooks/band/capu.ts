@@ -18,6 +18,10 @@
 //    11,172 unique refreshes before the exact same scene ever repeats!
 
 import {
+  CAPU_BAD_MANEUVERS,
+  CAPU_BAD_VIGNETTES,
+  CAPU_GOOD_MANEUVERS,
+  CAPU_GOOD_VIGNETTES,
   CAPU_MANEUVERS,
   CAPU_PATROL,
   CAPU_PERCHES,
@@ -28,12 +32,17 @@ import {
   HEIGHT,
   isHangingStance,
   perchX,
+  resolveCapuTier,
 } from './capu-types'
 import type {
+  CapuBadManeuver,
+  CapuGoodManeuver,
   CapuManeuver,
   CapuMoodOpts,
+  CapuNormalManeuver,
   CapuPerch,
   CapuScenePlan,
+  CapuScoreTier,
   CapuStance,
   CapuVignette,
 } from './capu-types'
@@ -49,16 +58,24 @@ import {
 } from './capu-render'
 
 export type {
+  CapuBadManeuver,
+  CapuGoodManeuver,
   CapuManeuver,
   CapuMoodOpts,
+  CapuNormalManeuver,
   CapuPerch,
   CapuScenePlan,
+  CapuScoreTier,
   CapuStance,
   CapuVignette,
 }
 export type CapuActionKind = CapuManeuver
 
 export {
+  CAPU_BAD_MANEUVERS,
+  CAPU_BAD_VIGNETTES,
+  CAPU_GOOD_MANEUVERS,
+  CAPU_GOOD_VIGNETTES,
   CAPU_MANEUVERS,
   CAPU_PATROL,
   CAPU_PERCHES,
@@ -66,8 +83,9 @@ export {
   CAPU_STANCES,
   CAPU_VARIETY_PERIOD,
   CAPU_VIGNETTES,
+  resolveCapuTier,
 }
-export const CAPU_ACTIONS: readonly CapuManeuver[] = CAPU_MANEUVERS
+export const CAPU_ACTIONS: readonly CapuNormalManeuver[] = CAPU_MANEUVERS
 
 // Claude Desktop's AbovePrompt <Svg> validator rejects source strings > 131,072 chars (128 KiB).
 // Keep an explicit safety ceiling strictly below that limit so Capu can never cause AbovePrompt to fail closed.
@@ -102,30 +120,61 @@ export function selectCapuStance(tick: number): CapuStance {
 }
 
 /**
- * Deterministic locomotion maneuver for refresh tick `tick >= 1` (period 7).
+ * Score-tiered locomotion maneuver for refresh tick `tick >= 1`:
+ * - 'bad'  (score < 55 or polluted/alert): panicked jump-jimps, branch slip saves, facepalms & fire dashes!
+ * - 'okay' (score 55..79 or no data yet): 7 normal arboreal moves (period 7 -> 11,172 unique scenes).
+ * - 'good' (score >= 80 or celebratory): cool vine vaults, trapeze salutes, victory cheer hops & tail trapeze!
  */
-export function selectCapuManeuver(tick: number): CapuManeuver {
-  const n = CAPU_MANEUVERS.length
+export function selectCapuManeuver(tick: number, opts?: CapuMoodOpts): CapuManeuver {
+  const tier = resolveCapuTier(opts)
   const t = safeNonNegTick(tick)
+  if (tier === 'bad') {
+    if (t < 1) return CAPU_BAD_MANEUVERS[0]!
+    const lapShift = Math.floor((t - 1) / CAPU_SPOTS.length)
+    return CAPU_BAD_MANEUVERS[(t - 1 + lapShift) % CAPU_BAD_MANEUVERS.length] ?? CAPU_BAD_MANEUVERS[0]!
+  }
+  if (tier === 'good') {
+    if (t < 1) return CAPU_GOOD_MANEUVERS[0]!
+    const lapShift = Math.floor((t - 1) / CAPU_SPOTS.length)
+    return CAPU_GOOD_MANEUVERS[(t - 1 + lapShift) % CAPU_GOOD_MANEUVERS.length] ?? CAPU_GOOD_MANEUVERS[0]!
+  }
+  const n = CAPU_MANEUVERS.length
   if (t < 1) return CAPU_MANEUVERS[0]!
   return CAPU_MANEUVERS[(t - 1) % n] ?? CAPU_MANEUVERS[0]!
 }
 
 export const selectCapuAction = selectCapuManeuver
 
+const CAPU_BAD_BASE_VIGNETTES: readonly CapuVignette[] = [
+  'prod_fire_extinguish',
+  'sweat_panic_drops',
+  'stack_overflow_pile',
+  'git_branch_rebase',
+  'bug_squash',
+]
+
 /**
- * Deterministic dev/tech & pure-nature vignette for refresh tick `tick >= 1` (period 19,
- * coprime to 12 and 49 => 11,172 unique non-repeating combinations!).
- * When context is actively polluted (`opts.alert`), gently prioritizes context-cleanup vignettes
- * on every 4th alert tick while still staying varied.
+ * Score-tiered dev/tech & nature vignette for refresh tick `tick >= 1`:
+ * - 'bad'  : prod fires, panic sweat + 500 chips, wobbling error stacks, broom sweeps & hotfix sparks (zero consecutive repeats).
+ * - 'good' : rocket launches, golden trophies, confetti bursts, LGTM stamps, deploys & chill lo-fi vibes.
+ * - 'okay' : all 19 balanced dev/tech & nature vignettes (coprime period 19 => 11,172 unique scenes).
  */
 export function selectCapuVignette(tick: number, opts?: CapuMoodOpts): CapuVignette {
-  const n = CAPU_VIGNETTES.length
   const t = safeNonNegTick(tick)
   if (t < 1) return 'none_pure_nature'
-  if (opts?.alert && t % 4 === 0) {
-    return t % 8 === 0 ? 'hotfix_spark' : 'context_broom_sweep'
+  const tier = resolveCapuTier(opts)
+  if (tier === 'bad') {
+    if (t % 4 === 0) {
+      return t % 8 === 0 ? 'hotfix_spark' : 'context_broom_sweep'
+    }
+    // Non-multiple-of-4 ordinal ensures all 5 base bad vignettes cycle evenly with zero consecutive repeats across t%4===0!
+    const nonAlertIdx = t - 1 - Math.floor((t - 1) / 4)
+    return CAPU_BAD_BASE_VIGNETTES[nonAlertIdx % CAPU_BAD_BASE_VIGNETTES.length] ?? 'prod_fire_extinguish'
   }
+  if (tier === 'good') {
+    return CAPU_GOOD_VIGNETTES[(t - 1) % CAPU_GOOD_VIGNETTES.length] ?? 'ship_rocket_launch'
+  }
+  const n = CAPU_VIGNETTES.length
   return CAPU_VIGNETTES[(t - 1) % n] ?? 'none_pure_nature'
 }
 
@@ -138,9 +187,10 @@ export function selectCapuScene(
   const toSpot = normalizeCapuSpot(spotIndex)
   const fromSpot = normalizeCapuSpot(prevSpotIndex)
   const safeTick = safeNonNegTick(tick)
+  const tier = resolveCapuTier(opts)
   const startStance = selectCapuStance(Math.max(0, safeTick - 1))
   const endStance = selectCapuStance(safeTick)
-  const maneuver = selectCapuManeuver(safeTick)
+  const maneuver = selectCapuManeuver(safeTick, opts)
   const vignette = selectCapuVignette(safeTick, opts)
   return {
     tick: safeTick,
@@ -150,10 +200,11 @@ export function selectCapuScene(
     endStance,
     maneuver,
     vignette,
+    tier,
   }
 }
 
-export function capuAltText(spotIndex: number, isOff: boolean, tick = 0): string {
+export function capuAltText(spotIndex: number, isOff: boolean, tick = 0, opts?: CapuMoodOpts): string {
   const stance = selectCapuStance(tick)
   if (isOff) {
     return isHangingStance(stance)
@@ -161,6 +212,9 @@ export function capuAltText(spotIndex: number, isOff: boolean, tick = 0): string
       : 'Capu curled asleep on the branch with tail draped below (paused)'
   }
   const spot = CAPU_SPOTS[normalizeCapuSpot(spotIndex)] ?? CAPU_SPOTS[0]!
+  const tier = resolveCapuTier(opts)
+  if (tier === 'bad') return `Capu looking worried, ${stanceDescription(stance)} ${spot.label}`
+  if (tier === 'good') return `Capu celebrating in shades, ${stanceDescription(stance)} ${spot.label}`
   return `Capu ${stanceDescription(stance)} ${spot.label}`
 }
 
@@ -183,8 +237,9 @@ export function buildCapuRailSvg(
   const curX = perchX(curIdx, safeW)
   const prevX = perchX(prevIdx, safeW)
 
-  const alert = (Boolean(opts?.alert) || opts?.threadStatus === 'polluted') && !isOff
-  const celebratory = (Boolean(opts?.celebratory) || (opts?.overallScore ?? 0) >= 80) && !isOff
+  const tier: CapuScoreTier = isOff ? 'okay' : resolveCapuTier(opts)
+  const alert = tier === 'bad' && !isOff
+  const celebratory = tier === 'good' && !isOff
   const defs = svgDefs(celebratory)
   const curStance = selectCapuStance(tick)
   // On wrap-around arrival (11 -> 0 at tick 12, 24, ...), Capu arrives facing left (-1);
@@ -208,6 +263,8 @@ export function buildCapuRailSvg(
 
   const renderIdleSvg = (): string => {
     const idlePose = restingPoseForStance(curStance, curX, safeW, restFacing)
+    if (tier === 'bad') idlePose.expression = 'worried'
+    else if (tier === 'good') idlePose.expression = 'cool'
     const idleVignette = tick > 0 ? selectCapuVignette(tick, opts) : 'none_pure_nature'
     const { canopyBack, branchMid } = renderBranchLayer(safeW, null, 0, celebratory)
     const { backLayer, frontLayer } = renderCapuScene(
@@ -220,6 +277,7 @@ export function buildCapuRailSvg(
       curStance,
       curX,
       curX,
+      tier,
     )
     return (
       `<svg xmlns="http://www.w3.org/2000/svg" width="${safeW}" height="${HEIGHT}" viewBox="0 0 ${safeW} ${HEIGHT}">` +
@@ -267,6 +325,7 @@ export function buildCapuRailSvg(
     plan.endStance,
     prevX,
     curX,
+    tier,
   )
 
   const animatedSvg =

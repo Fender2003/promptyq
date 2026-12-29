@@ -2,6 +2,10 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 
 import {
   CAPU_ACTIONS,
+  CAPU_BAD_MANEUVERS,
+  CAPU_BAD_VIGNETTES,
+  CAPU_GOOD_MANEUVERS,
+  CAPU_GOOD_VIGNETTES,
   CAPU_MANEUVERS,
   CAPU_PERCHES,
   CAPU_SPOTS,
@@ -13,11 +17,16 @@ import {
   capuAltText,
   nextCapuSpot,
   normalizeCapuSpot,
+  resolveCapuTier,
   selectCapuAction,
+  selectCapuManeuver,
   selectCapuScene,
   selectCapuStance,
   selectCapuVignette,
 } from '../hooks/band/capu'
+import { sampleManeuver } from '../hooks/band/capu-maneuvers'
+import { applyVignetteChoreography } from '../hooks/band/capu-vignettes'
+import { perchX } from '../hooks/band/capu-types'
 import {
   EMPTY_BAND,
   baseName,
@@ -586,5 +595,181 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
     expect(zIdx).toBeGreaterThan(flipIdx)
     expect(sleepHammock.slice(flipIdx, zIdx)).toContain('</g><text ')
     expect(capuAltText(7, true, 1)).toContain('hammock beneath the branch')
+  })
+
+  test('Capu score-reactive tiers adapt face, maneuvers, and vignettes cleanly across bad (<55/polluted), okay (55..79), and good (>=80)', () => {
+    expect(CAPU_BAD_MANEUVERS.length).toBe(4)
+    expect(CAPU_GOOD_MANEUVERS.length).toBe(4)
+    expect(CAPU_BAD_VIGNETTES.length).toBe(7)
+    expect(CAPU_GOOD_VIGNETTES.length).toBe(9)
+
+    // Tier resolution across score boundaries, polluted override, efficiency/waste fallbacks & edge inputs
+    expect(resolveCapuTier(undefined)).toBe('okay')
+    expect(resolveCapuTier({ overallScore: null })).toBe('okay')
+    expect(resolveCapuTier({ overallScore: 0 })).toBe('bad')
+    expect(resolveCapuTier({ overallScore: 42 })).toBe('bad')
+    expect(resolveCapuTier({ overallScore: 54 })).toBe('bad')
+    expect(resolveCapuTier({ overallScore: 55 })).toBe('okay')
+    expect(resolveCapuTier({ overallScore: 55, efficiencyScore: 40 })).toBe('okay')
+    expect(resolveCapuTier({ overallScore: 79 })).toBe('okay')
+    expect(resolveCapuTier({ overallScore: 80 })).toBe('good')
+    expect(resolveCapuTier({ overallScore: 95 })).toBe('good')
+    expect(resolveCapuTier({ overallScore: 40, celebratory: true })).toBe('bad')
+    expect(resolveCapuTier({ overallScore: 90, threadStatus: 'polluted' })).toBe('bad')
+    expect(resolveCapuTier({ overallScore: 90, threadStatus: ' POLLUTED ' })).toBe('bad')
+    expect(resolveCapuTier({ overallScore: null, efficiencyScore: 45 })).toBe('bad')
+    expect(resolveCapuTier({ overallScore: null, efficiencyScore: 50 })).toBe('okay')
+    expect(resolveCapuTier({ overallScore: null, efficiencyScore: 65 })).toBe('okay')
+    expect(resolveCapuTier({ overallScore: null, efficiencyScore: null, wastePct: 40 })).toBe('bad')
+    expect(resolveCapuTier({ overallScore: Number.NaN, efficiencyScore: Number.NaN })).toBe('okay')
+
+    // Zero consecutive vignette repeats across 48 ticks in both bad and good tiers + patrol edge rotation
+    let prevBadVig = ''
+    let prevGoodVig = ''
+    for (let t = 1; t <= 48; t++) {
+      const bv = selectCapuVignette(t, { overallScore: 38 })
+      const gv = selectCapuVignette(t, { overallScore: 92 })
+      expect(bv).not.toBe(prevBadVig)
+      expect(gv).not.toBe(prevGoodVig)
+      prevBadVig = bv
+      prevGoodVig = gv
+    }
+    // Lap 2 (tick 13) shifts maneuvers onto different patrol edges than lap 1 (tick 1)
+    expect(selectCapuManeuver(13, { overallScore: 38 })).not.toBe(selectCapuManeuver(1, { overallScore: 38 }))
+    expect(selectCapuManeuver(13, { overallScore: 92 })).not.toBe(selectCapuManeuver(1, { overallScore: 92 }))
+
+    // Maneuver & vignette dispatch per tier
+    expect(selectCapuManeuver(1, { overallScore: 38 })).toBe('panic_hop_scurry')
+    expect(selectCapuManeuver(2, { overallScore: 38 })).toBe('branch_slip_save')
+    expect(selectCapuManeuver(3, { overallScore: 38 })).toBe('nervous_pace_facepalm')
+    expect(selectCapuManeuver(4, { overallScore: 38 })).toBe('frantic_fire_dash')
+    expect(selectCapuVignette(1, { overallScore: 38 })).toBe('prod_fire_extinguish')
+    expect(selectCapuVignette(2, { overallScore: 38 })).toBe('sweat_panic_drops')
+    expect(selectCapuVignette(3, { overallScore: 38 })).toBe('stack_overflow_pile')
+
+    expect(selectCapuManeuver(1, { overallScore: 68 })).toBe('under_brachiate')
+    expect(selectCapuManeuver(1, { overallScore: 92 })).toBe('victory_vine_vault')
+    expect(selectCapuManeuver(2, { overallScore: 92 })).toBe('hero_double_swing_salute')
+    expect(selectCapuManeuver(3, { overallScore: 92 })).toBe('swag_moonwalk_hop')
+    expect(selectCapuManeuver(4, { overallScore: 92 })).toBe('tail_trapeze_flourish')
+    expect(selectCapuVignette(1, { overallScore: 92 })).toBe('ship_rocket_launch')
+    expect(selectCapuVignette(2, { overallScore: 92 })).toBe('golden_trophy_hoist')
+    expect(selectCapuVignette(3, { overallScore: 92 })).toBe('confetti_burst_ship')
+
+    // Face & alt-text cues at rest: worried + sweat drop when bad, shades + gold when good, plain when okay
+    const badIdle = buildCapuRailSvg(0, 0, 0, false, 720, { overallScore: 40 })
+    expect(badIdle).toContain('#38bdf8') // temple sweat drop
+    expect(badIdle).toContain('#d97706') // amber worry dots
+    expect(badIdle).not.toContain('class="capu-shades"')
+    expect(capuAltText(0, false, 0, { overallScore: 40 })).toContain('worried')
+
+    const goodIdle = buildCapuRailSvg(0, 0, 0, false, 720, { overallScore: 90 })
+    expect(goodIdle).toContain('class="capu-shades"')
+    expect(goodIdle).toContain('fill="#eab308"')
+    expect(capuAltText(0, false, 0, { overallScore: 90 })).toContain('shades')
+
+    const okayIdle = buildCapuRailSvg(0, 0, 0, false, 720, { overallScore: 68 })
+    expect(okayIdle).not.toContain('class="capu-shades"')
+    expect(okayIdle).not.toContain('#d97706')
+
+    // Exhaustive smoothness, topology, viewport margin, and SVG size ceiling across 28 bad & 28 good refreshes
+    const cmdSeq = (d: string) => d.replace(/[^A-Za-z]/g, '')
+    const headAnimRe = /<animateTransform attributeName="transform" type="translate" values="([^"]+)" dur="[^"]+" fill="freeze" repeatCount="1"\/><g><animateTransform attributeName="transform" type="rotate" values="([^"]+)"/
+    const pathAnimRe = /<path(?![^>]*\/>)[^>]*\sd="([^"]+)"[^>]*><animate attributeName="d" values="([^"]+)" dur="[^"]+" fill="freeze"/g
+
+    for (const opts of [{ overallScore: 38 }, { overallScore: 92 }]) {
+      let sp = 0
+      for (let tick = 1; tick <= 28; tick++) {
+        const nxt = nextCapuSpot(sp)
+        const svg = buildCapuRailSvg(nxt, sp, tick, false, 720, opts)
+        expect(svg.length).toBeLessThanOrEqual(110_000)
+        expect(svg.length).toBeLessThanOrEqual(MAX_CAPU_SVG_CHARS)
+        expect(svg).toContain('fill="freeze" repeatCount="1"')
+        expect(svg).not.toContain('additive="sum"')
+        expect(svg).not.toContain('calcMode="discrete"')
+        expect(svg).not.toContain('NaN')
+        expect(svg).not.toContain('Infinity')
+
+        const hm = svg.match(headAnimRe)
+        expect(hm).not.toBeNull()
+        const pts = hm![1]!.split(';').map(pair => {
+          const [x, y] = pair.split(',').map(Number)
+          return { x: x!, y: y! }
+        })
+        const angs = hm![2]!.split(';').map(Number)
+        expect(pts.length).toBeGreaterThanOrEqual(55)
+        expect(angs.length).toBe(pts.length)
+
+        for (const m of svg.matchAll(pathAnimRe)) {
+          const baseCmds = cmdSeq(m[1]!)
+          const frames = m[2]!.split(';')
+          expect(frames.length).toBe(pts.length)
+          for (const frame of frames) {
+            expect(cmdSeq(frame)).toBe(baseCmds)
+          }
+        }
+
+        for (let f = 1; f < pts.length; f++) {
+          const dist = Math.hypot(pts[f]!.x - pts[f - 1]!.x, pts[f]!.y - pts[f - 1]!.y)
+          const dAng = Math.abs(angs[f]! - angs[f - 1]!)
+          expect(dist).toBeLessThanOrEqual(13.0)
+          expect(dAng).toBeLessThanOrEqual(22.0)
+          expect(pts[f]!.y).toBeGreaterThanOrEqual(8.0)
+        }
+        sp = nxt
+      }
+    }
+
+    // Sleep mode suppresses shades & worry cues even on extreme scores
+    const sleepBad = buildCapuRailSvg(0, 0, 0, true, 720, { overallScore: 25, threadStatus: 'polluted' })
+    const sleepGood = buildCapuRailSvg(0, 0, 0, true, 720, { overallScore: 98, celebratory: true })
+    expect(sleepBad).not.toContain('#d97706')
+    expect(sleepBad).not.toContain('#38bdf8')
+    expect(sleepGood).not.toContain('class="capu-shades"')
+    expect(sleepGood).not.toContain('fill="#eab308"')
+  })
+
+  const assertTierKinematics = (maneuvers: readonly (typeof CAPU_BAD_MANEUVERS)[number][] | readonly (typeof CAPU_GOOD_MANEUVERS)[number][], isGoodM: boolean) => {
+    const highFrom = perchX(1, 720)
+    const highTo = perchX(2, 720)
+    for (const m of maneuvers) {
+      for (const s0 of CAPU_STANCES) {
+        for (const s1 of CAPU_STANCES) {
+          const { poses } = sampleManeuver(m, s0, s1, highFrom, highTo, 720, 1)
+          if (isGoodM) applyVignetteChoreography(poses, 'lofi_headphones', s1, highTo, 720)
+          for (let f = 0; f < poses.length; f++) {
+            const p = poses[f]!
+            const hx = p.shoulder.x + p.neckOffsetX
+            const hy = p.shoulder.y + p.neckOffsetY
+            const rad = (p.headAngle * p.dir * Math.PI) / 180
+            const accY = hy + Math.sin(rad) * (isGoodM ? 11.4 : 16.4) * p.dir + Math.cos(rad) * (isGoodM ? -13.8 : -11.4) - 1.5
+            const tailTop = Math.min(p.tailC1.y, p.tailC2.y, p.tailMid.y, p.tailC3.y, p.tailC4.y, p.tailTip.y) - 2.5
+            expect(Math.min(hy - 9.2, accY, tailTop)).toBeGreaterThanOrEqual(0)
+            expect(Math.max(hy + 9.2, p.nearFoot.y + 3, p.farFoot.y + 3, p.tailTip.y + 2.5)).toBeLessThanOrEqual(112)
+            if (f > 0) {
+              const a = poses[f - 1]!
+              const dHead = Math.hypot(hx - (a.shoulder.x + a.neckOffsetX), hy - (a.shoulder.y + a.neckOffsetY))
+              const dAng = Math.abs(p.headAngle * p.dir - a.headAngle * a.dir)
+              const dHand = Math.max(
+                Math.hypot(p.nearHand.x - a.nearHand.x, p.nearHand.y - a.nearHand.y),
+                Math.hypot(p.farHand.x - a.farHand.x, p.farHand.y - a.farHand.y),
+              )
+              expect(dHead).toBeLessThanOrEqual(13.0)
+              expect(dAng).toBeLessThanOrEqual(22.0)
+              expect(dHand).toBeLessThanOrEqual(18.0)
+              expect(Math.abs(p.branchDeflect - a.branchDeflect)).toBeLessThanOrEqual(2.2)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  test('Capu bad maneuvers keep smooth head/hand continuity and full 112px viewport bounds across all 49 stance pairs on high branch arch', () => {
+    assertTierKinematics(CAPU_BAD_MANEUVERS, false)
+  })
+
+  test('Capu good maneuvers keep smooth head/hand continuity and full 112px viewport bounds across all 49 stance pairs on high branch arch', () => {
+    assertTierKinematics(CAPU_GOOD_MANEUVERS, true)
   })
 })

@@ -728,5 +728,194 @@ export function renderVignetteProps(
       )
       return { backProps, frontProps }
     }
+
+    // --- 3 SCORE-TIERED 'BAD' VIGNETTES (prod fire, panic sweat + 500 blip, wobbling error stack!) ---
+    case 'prod_fire_extinguish': {
+      const fx = clamp(xMid, 44, width - 44)
+      const fy = branchTopY(fx, width) - 2.0
+      const pos: string[] = []
+      const fireOps: string[] = []
+      const puffPos: string[] = []
+      const puffOps: string[] = []
+      for (let i = 0; i < n; i++) {
+        const t = i / last
+        pos.push(`${f1(fx)},${f1(fy)}`)
+        const flicker = 0.72 + 0.28 * Math.sin(t * Math.PI * 18)
+        fireOps.push(f1(windowFade(t, 0.04, 0.14, 0.62, 0.74) * flicker))
+        const pu = clamp((t - 0.56) / 0.36, 0, 1)
+        puffPos.push(`${f1(fx + dir * pu * 8)},${f1(fy - 5 - pu * 16)}`)
+        puffOps.push(f1(windowFade(t, 0.56, 0.66, 0.84, 0.96) * 0.78))
+      }
+      frontProps += animGroup(
+        pos,
+        fireOps,
+        `<path d="M -5 2 C -9 -2, -7 -9, -2 -12 C -1 -8, 1 -15, 4 -11 C 9 -8, 9 -1, 5 2 Z" fill="#ef4444"/>` +
+          `<path d="M -3 1.5 C -5 -1, -4 -6, 0 -9.2 C 4 -6, 5 -1, 3 1.5 Z" fill="#f97316"/>` +
+          `<path d="M -1.5 1 C -2.5 -1, -2 -3.8, 0 -5.6 C 2 -3.8, 2.5 -1, 1.5 1 Z" fill="#fef08a"/>`,
+      )
+      frontProps += animGroup(
+        puffPos,
+        puffOps,
+        `<circle cx="-3" cy="0" r="3.4" fill="#cbd5e1"/>` +
+          `<circle cx="2.5" cy="-1.6" r="4.0" fill="#e2e8f0"/>` +
+          `<circle cx="6.2" cy="0.6" r="2.6" fill="#94a3b8"/>`,
+      )
+      return { backProps, frontProps }
+    }
+
+    case 'sweat_panic_drops': {
+      // Crisp arcing blue sweat droplets flying off Capu's brow + subtle amber 500 error chip
+      for (let dIdx = 0; dIdx < 2; dIdx++) {
+        const pos: string[] = []
+        const ops: string[] = []
+        const tA = dIdx === 0 ? 0.16 : 0.48
+        const tB = dIdx === 0 ? 0.54 : 0.86
+        for (let i = 0; i < n; i++) {
+          const t = i / last
+          const hc = headCenterOf(poses[i]!)
+          const u = clamp((t - tA) / (tB - tA), 0, 1)
+          const dx = -dir * (8 + u * 18) + (dIdx === 1 ? dir * 4 : 0)
+          const dy = -10 - Math.sin(u * Math.PI) * 10 + u * 14
+          pos.push(`${f1(clamp(hc.x + dx, 12, width - 12))},${f1(clamp(hc.y + dy, 8, 102))}`)
+          ops.push(f1(windowFade(t, tA, tA + 0.06, tB - 0.08, tB)))
+        }
+        frontProps += animGroup(
+          pos,
+          ops,
+          `<path d="M 0 -3.2 C -2.0 -1.2, -2.2 1.2, 0 1.6 C 2.2 1.2, 2.0 -1.2, 0 -3.2 Z" fill="#38bdf8" stroke="#0284c7" stroke-width="0.5"/>`,
+        )
+      }
+      const chipPos: string[] = []
+      const chipOps: string[] = []
+      const cx = clamp(xMid, 44, width - 44)
+      const cy = clamp(branchTopY(cx, width) - 22, 16, 36)
+      for (let i = 0; i < n; i++) {
+        const t = i / last
+        chipPos.push(`${f1(cx)},${f1(cy - Math.sin(t * Math.PI) * 4)}`)
+        chipOps.push(f1(windowFade(t, 0.18, 0.28, 0.78, 0.90)))
+      }
+      frontProps += animGroup(
+        chipPos,
+        chipOps,
+        `<rect x="-13" y="-6" width="26" height="12" rx="2.8" fill="#451a03" fill-opacity="0.88" stroke="#f59e0b" stroke-width="0.8"/>` +
+          `<text x="0" y="2.4" text-anchor="middle" fill="#fcd34d" font-family="ui-monospace,monospace" font-size="6.8" font-weight="700">500</text>`,
+      )
+      return { backProps, frontProps }
+    }
+
+    case 'stack_overflow_pile': {
+      // Teetering stack of coral/amber error tiles on the branch wobbling and sliding as Capu scurries by!
+      const sx = clamp(xMid, 44, width - 44)
+      const sy = branchTopY(sx, width) - 1.5
+      const colors = ['#f59e0b', '#f97316', '#ef4444'] as const
+      for (let b = 0; b < 3; b++) {
+        const pos: string[] = []
+        const ops: string[] = []
+        for (let i = 0; i < n; i++) {
+          const t = i / last
+          const wobble = t < 0.52 ? Math.sin(t * Math.PI * 10 + b) * (1.2 + b * 0.9) : 0
+          const fallU = clamp((t - 0.52) / 0.34, 0, 1)
+          const fx = sx + wobble + dir * fallU * (8 + b * 7)
+          const fy = sy - b * 4.2 + fallU * fallU * (22 + b * 6)
+          pos.push(`${f1(clamp(fx, 14, width - 14))},${f1(clamp(fy, 10, 104))}`)
+          ops.push(f1(windowFade(t, 0.06, 0.16, 0.78, 0.92)))
+        }
+        frontProps += animGroup(
+          pos,
+          ops,
+          `<rect x="-6.5" y="-2.1" width="13" height="4.2" rx="1.1" fill="${colors[b]}" stroke="#450a0a" stroke-width="0.55"/>`,
+        )
+      }
+      return { backProps, frontProps }
+    }
+
+    // --- 3 SCORE-TIERED 'GOOD' VIGNETTES (ship rocket launch, golden trophy hoist, confetti ship!) ---
+    case 'ship_rocket_launch': {
+      const rx = clamp(xMid, 44, width - 44)
+      const ry0 = branchTopY(rx, width) - 4.0
+      const topTarget = 12.5 // nose cone reaches origin - 9.5 = 3.0px (cleanly inside 112px frame, zero stall!)
+      const travelY = Math.max(14, ry0 - topTarget)
+      const pos: string[] = []
+      const ops: string[] = []
+      const flameOps: string[] = []
+      for (let i = 0; i < n; i++) {
+        const t = i / last
+        const launchU = clamp((t - 0.24) / 0.68, 0, 1)
+        const rise = launchU * launchU * travelY
+        const shake = t > 0.14 && t < 0.28 ? Math.sin(t * Math.PI * 26) * 0.9 : 0
+        pos.push(`${f1(rx + shake)},${f1(clamp(ry0 - rise, topTarget, 98))}`)
+        ops.push(f1(windowFade(t, 0.08, 0.18, 0.78, 0.93)))
+        flameOps.push(f1(windowFade(t, 0.20, 0.28, 0.78, 0.91)))
+      }
+      frontProps += animGroup(
+        pos,
+        ops,
+        `<path d="M 0 -9.5 C 3.4 -5.8, 3.6 -1.0, 2.8 3.6 L -2.8 3.6 C -3.6 -1.0, -3.4 -5.8, 0 -9.5 Z" fill="#f8fafc" stroke="#475569" stroke-width="0.65"/>` +
+          `<polygon points="-2.8,0.5 -5.8,4.6 -2.6,3.8" fill="#d97757"/>` +
+          `<polygon points="2.8,0.5 5.8,4.6 2.6,3.8" fill="#d97757"/>` +
+          `<circle cx="0" cy="-2.8" r="1.5" fill="#38bdf8" stroke="#0f172a" stroke-width="0.45"/>`,
+      )
+      frontProps += animGroup(
+        pos,
+        flameOps,
+        `<path d="M -2.0 3.8 Q 0 11.5 2.0 3.8 Z" fill="#f59e0b"/>` +
+          `<path d="M -1.1 3.8 Q 0 8.2 1.1 3.8 Z" fill="#fef08a"/>`,
+      )
+      return { backProps, frontProps }
+    }
+
+    case 'golden_trophy_hoist': {
+      const tx = clamp(xTo + dir * 16, 32, width - 32)
+      const tyBase = branchTopY(tx, width) - 5.0
+      const pos: string[] = []
+      const ops: string[] = []
+      for (let i = 0; i < n; i++) {
+        const t = i / last
+        const lift = Math.sin(clamp((t - 0.30) / 0.60, 0, 1) * Math.PI) * 12
+        pos.push(`${f1(tx)},${f1(clamp(tyBase - lift, 12, 98))}`)
+        ops.push(f1(windowFade(t, 0.24, 0.36, 0.84, 0.96)))
+      }
+      frontProps += animGroup(
+        pos,
+        ops,
+        `<path d="M -4.2 -5.0 L 4.2 -5.0 L 3.2 0.2 C 2.4 2.4, -2.4 2.4, -3.2 0.2 Z" fill="url(#pqGold)" stroke="#92400e" stroke-width="0.6"/>` +
+          `<path d="M -4.0 -4.0 Q -6.8 -3.5 -6.0 -1.2 Q -5.2 0.4 -3.2 0.0 M 4.0 -4.0 Q 6.8 -3.5 6.0 -1.2 Q 5.2 0.4 3.2 0.0" fill="none" stroke="#eab308" stroke-width="0.95"/>` +
+          `<rect x="-1.1" y="1.8" width="2.2" height="2.4" fill="#ca8a04"/>` +
+          `<rect x="-3.4" y="4.0" width="6.8" height="1.8" rx="0.6" fill="#a16207"/>` +
+          `<polygon points="0,-10.2 0.8,-8.4 2.6,-7.6 0.8,-6.8 0,-5.0 -0.8,-6.8 -2.6,-7.6 -0.8,-8.4" fill="#fef08a"/>`,
+      )
+      return { backProps, frontProps }
+    }
+
+    case 'confetti_burst_ship': {
+      // 5 crisp celebratory confetti sparks fanning smoothly out in gravity arcs above xTo!
+      const cx = clamp(xTo, 48, width - 48)
+      const cy = clamp(branchTopY(cx, width) - 18, 16, 44)
+      const specs = [
+        { vx: -22, vy: -18, c: '#facc15', r: -28 },
+        { vx: -10, vy: -24, c: '#4ade80', r: 18 },
+        { vx: 2, vy: -26, c: '#38bdf8', r: -14 },
+        { vx: 14, vy: -22, c: '#f97316', r: 32 },
+        { vx: 24, vy: -16, c: '#c084fc', r: -22 },
+      ] as const
+      for (const sp of specs) {
+        const pos: string[] = []
+        const ops: string[] = []
+        for (let i = 0; i < n; i++) {
+          const t = i / last
+          const u = clamp((t - 0.36) / 0.56, 0, 1)
+          const px = cx + sp.vx * easeOutCubic(u)
+          const py = cy + sp.vy * u + 34 * u * u
+          pos.push(`${f1(clamp(px, 10, width - 10))},${f1(clamp(py, 6, 104))}`)
+          ops.push(f1(windowFade(t, 0.36, 0.44, 0.82, 0.95)))
+        }
+        frontProps += animGroup(
+          pos,
+          ops,
+          `<rect x="-2.4" y="-1.2" width="4.8" height="2.4" rx="0.6" fill="${sp.c}" transform="rotate(${sp.r})"/>`,
+        )
+      }
+      return { backProps, frontProps }
+    }
   }
 }
