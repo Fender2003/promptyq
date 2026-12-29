@@ -35,6 +35,7 @@ export const EMPTY_BAND: PromptyQBandState = {
   capuPrevSpot: 0,
   capuTick: 0,
   capuVisible: true,
+  mascot: 'capu',
 }
 
 export type ProjectEntry = {

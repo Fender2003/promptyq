@@ -2,7 +2,15 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { BandMode, PromptyQBandState } from './types'
-import { buildCapuRailSvg, capuAltText, nextCapuSpot } from './capu'
+import {
+  MASCOT_NAMES,
+  MASCOT_SPECIES,
+  buildMascotRailSvg,
+  mascotAltText,
+  nextMascot,
+  nextMascotSpot,
+  normalizeMascot,
+} from './mascots'
 import {
   BAND_MODES,
   EMPTY_BAND,
@@ -109,6 +117,7 @@ async function syncBand($: EngineInterface, forceFetch = false): Promise<Prompty
   const details = typeof savedDetails === 'boolean' ? savedDetails : true
   const savedCapu = await $.store.get('capu').catch(() => undefined)
   const capuVisible = typeof savedCapu === 'boolean' ? savedCapu : true
+  const mascot = normalizeMascot(await $.store.get('mascot').catch(() => undefined), 'capu')
   const effectiveMode: BandMode = snap.enabled === false && savedMode !== 'off' ? 'off' : savedMode
   const effectiveEnabled = effectiveMode === 'off' ? false : Boolean(snap.enabled)
 
@@ -124,7 +133,8 @@ async function syncBand($: EngineInterface, forceFetch = false): Promise<Prompty
       mode: effectiveMode,
       details,
       capuVisible,
-      // Collapse prevSpot === curSpot on background syncs so Capu stays calmly perched
+      mascot,
+      // Collapse prevSpot === curSpot on background syncs so the companion stays calmly perched
       // and only plays a movement transition when the user clicks Refresh.
       capuSpot: curSpot,
       capuPrevSpot: curSpot,
@@ -240,6 +250,16 @@ export const register: Register = on => {
       })
     }
 
+    const cycleMascot = async () => {
+      const nextCompanion = nextMascot(b.mascot)
+      await $.store.set('mascot', nextCompanion).catch(() => {})
+      await update($, band, cur => {
+        const spot = cur.capuSpot ?? 0
+        return { ...cur, mascot: nextCompanion, capuSpot: spot, capuPrevSpot: spot }
+      })
+      $.ui.toast(`${MASCOT_NAMES[nextCompanion]} · ${MASCOT_SPECIES[nextCompanion]}`)
+    }
+
     const refreshNow = async () => {
       const pqBin = await resolvePqBin($)
       await $.process.run([pqBin, 'flush']).catch(() => undefined)
@@ -252,7 +272,7 @@ export const register: Register = on => {
         return {
           ...cur,
           capuPrevSpot: prev,
-          capuSpot: nextCapuSpot(prev),
+          capuSpot: nextMascotSpot(cur.mascot, prev),
           capuTick: (cur.capuTick ?? 0) + 1,
         }
       })
@@ -271,6 +291,9 @@ export const register: Register = on => {
         mine
       )
 
+    const activeMascot = normalizeMascot(b.mascot, 'capu')
+    const mascotName = MASCOT_NAMES[activeMascot]
+
     let capuRail: ReturnType<typeof Box> | undefined
     if (e.surface === 'desktop' && b.capuVisible) {
       const { Svg } = $.ui.resolve(e)
@@ -285,8 +308,8 @@ export const register: Register = on => {
       }
       capuRail = (
         <Svg
-          source={buildCapuRailSvg(b.capuSpot, b.capuPrevSpot, b.capuTick, isOff, 720, capuOpts)}
-          alt={capuAltText(b.capuSpot, isOff, b.capuTick)}
+          source={buildMascotRailSvg(activeMascot, b.capuSpot, b.capuPrevSpot, b.capuTick, isOff, 720, capuOpts)}
+          alt={mascotAltText(activeMascot, b.capuSpot, isOff, b.capuTick)}
         />
       )
     }
@@ -297,9 +320,14 @@ export const register: Register = on => {
           key="pq-capu-toggle"
           plain
           {...(b.capuVisible ? {} : { dimColor: true })}
-          label={b.capuVisible ? 'Capu ▴' : 'Capu ▾'}
+          label={b.capuVisible ? `${mascotName} ▴` : `${mascotName} ▾`}
           onPress={toggleCapu}
         />
+      ) : undefined
+
+    const mascotSwitch =
+      e.surface === 'desktop' && b.capuVisible ? (
+        <Button key="pq-mascot-next" plain dimColor label="⇄" onPress={cycleMascot} />
       ) : undefined
 
     if (!b.details) {
@@ -332,6 +360,7 @@ export const register: Register = on => {
               </Box>
             )}
             <Box flexGrow={1} />
+            {mascotSwitch}
             {capuToggle}
             <Button key="pq-refresh" plain label="Refresh" onPress={refreshNow} />
             <Button key="pq-toggle" plain label="▾" onPress={toggleDetails} />
@@ -412,6 +441,7 @@ export const register: Register = on => {
             />
           ))}
           <Box flexGrow={1} />
+          {mascotSwitch}
           {capuToggle}
           <Button key="pq-refresh" plain label="Refresh" onPress={refreshNow} />
           <Button key="pq-toggle" plain label="▴" onPress={toggleDetails} />

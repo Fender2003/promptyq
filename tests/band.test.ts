@@ -19,6 +19,48 @@ import {
   selectCapuVignette,
 } from '../hooks/band/capu'
 import {
+  MAX_NALU_SVG_CHARS,
+  NALU_MANEUVERS,
+  NALU_PERCHES,
+  NALU_SPOTS,
+  NALU_STANCES,
+  NALU_VARIETY_PERIOD,
+  NALU_VIGNETTES,
+  buildNaluRailSvg,
+  naluAltText,
+  nextNaluSpot,
+  normalizeNaluSpot,
+  selectNaluManeuver,
+  selectNaluScene,
+  selectNaluStance,
+  selectNaluVignette,
+} from '../hooks/band/nalu'
+import {
+  KIKO_MANEUVERS,
+  KIKO_PERCHES,
+  KIKO_SPOTS,
+  KIKO_STANCES,
+  KIKO_VARIETY_PERIOD,
+  KIKO_VIGNETTES,
+  MAX_KIKO_SVG_CHARS,
+  buildKikoRailSvg,
+  kikoAltText,
+  nextKikoSpot,
+  normalizeKikoSpot,
+  selectKikoManeuver,
+  selectKikoScene,
+  selectKikoStance,
+  selectKikoVignette,
+} from '../hooks/band/kiko'
+import {
+  MASCOT_IDS,
+  MASCOT_NAMES,
+  buildMascotRailSvg,
+  mascotAltText,
+  nextMascot,
+  normalizeMascot,
+} from '../hooks/band/mascots'
+import {
   EMPTY_BAND,
   baseName,
   buildBandCols,
@@ -586,5 +628,439 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
     expect(zIdx).toBeGreaterThan(flipIdx)
     expect(sleepHammock.slice(flipIdx, zIdx)).toContain('</g><text ')
     expect(capuAltText(7, true, 1)).toContain('hammock beneath the branch')
+  })
+
+  test('Nalu (Humpback Whale) swims above & beneath translucent waves with 11,172 smooth tech/ocean scenes, invariant topology, and logging sleep', () => {
+    expect(NALU_PERCHES.length).toBe(7)
+    expect(NALU_SPOTS.length).toBe(12)
+    expect(NALU_MANEUVERS.length).toBe(7)
+    expect(NALU_STANCES.length).toBe(7)
+    expect(NALU_VIGNETTES.length).toBe(19)
+    expect(NALU_VARIETY_PERIOD).toBe(11_172)
+    expect(MAX_NALU_SVG_CHARS).toBeLessThan(131_072)
+
+    expect(nextNaluSpot(0)).toBe(1)
+    expect(nextNaluSpot(11)).toBe(0)
+    expect(normalizeNaluSpot(-1)).toBe(11)
+    expect(normalizeNaluSpot(Number.NaN)).toBe(0)
+    expect(selectNaluManeuver(1)).toBe('graceful_breach')
+    expect(selectNaluStance(0)).toBe('surface_float')
+    expect(selectNaluStance(1)).toBe('under_cruise')
+    expect(selectNaluVignette(1)).toBe('sonar_ping_scope')
+
+    // Every arrival spot matches its natural swim travel direction (zero flat paper-squash flips)
+    expect(NALU_SPOTS[0]!.facing).toBe(1)
+    for (let i = 1; i < NALU_SPOTS.length; i++) {
+      const moveDir = NALU_SPOTS[i]!.xFrac >= NALU_SPOTS[i - 1]!.xFrac ? 1 : -1
+      expect(NALU_SPOTS[i]!.facing).toBe(moveDir)
+    }
+
+    // Mathematical proof of full 11,172-refresh non-repeating variety with zero consecutive repeats
+    const seen = new Set<string>()
+    let simSpot = 0
+    let prevMan = ''
+    let prevSt = selectNaluStance(0)
+    let prevVig = ''
+    for (let t = 1; t <= NALU_VARIETY_PERIOD; t++) {
+      const nxt = nextNaluSpot(simSpot)
+      const sc = selectNaluScene(nxt, simSpot, t)
+      expect(sc.maneuver).not.toBe(prevMan)
+      expect(sc.endStance).not.toBe(prevSt)
+      expect(sc.vignette).not.toBe(prevVig)
+      prevMan = sc.maneuver
+      prevSt = sc.endStance
+      prevVig = sc.vignette
+      seen.add(`${sc.fromSpot}->${sc.toSpot}|${sc.maneuver}|${sc.endStance}|${sc.vignette}`)
+      simSpot = nxt
+    }
+    expect(seen.size).toBe(NALU_VARIETY_PERIOD)
+    expect(simSpot).toBe(0)
+
+    // Calm resting stances & calm resting props match at idle rest (zero fill="freeze")
+    const idleSurface = buildNaluRailSvg(0, 0, 0, false)
+    expect(idleSurface).toContain('width="720" height="112"')
+    expect(idleSurface).not.toContain('fill="freeze"')
+    expect(idleSurface).not.toContain('additive="sum"')
+    expect(idleSurface).not.toContain('>z<')
+
+    const idleDocker = buildNaluRailSvg(2, 2, 2, false)
+    expect(idleDocker).toContain('#d97757') // miniature stacked container barge persists calmly at rest!
+    expect(idleDocker).not.toContain('fill="freeze"')
+    expect(naluAltText(2, false, 2)).toContain('spyhopping above the waves')
+
+    // Exhaustive 49 (7 maneuvers x 7 stances) render, topology, smoothness & size-ceiling gate
+    const cmdSeq = (d: string) => d.replace(/[^A-Za-z]/g, '')
+    const headAnimRe = /<animateTransform attributeName="transform" type="translate" values="([^"]+)" dur="[^"]+" fill="freeze" repeatCount="1"\/><g><animateTransform attributeName="transform" type="rotate" values="([^"]+)"/
+    const actionSvgs: string[] = []
+    let spot = 0
+    for (let tick = 1; tick <= 49; tick++) {
+      const next = nextNaluSpot(spot)
+      const svg = buildNaluRailSvg(next, spot, tick, false)
+      expect(svg.length).toBeLessThanOrEqual(110_000)
+      expect(svg.length).toBeLessThanOrEqual(MAX_NALU_SVG_CHARS)
+      expect(svg).toContain('fill="freeze" repeatCount="1"')
+      expect(svg).toContain('<animate attributeName="d"')
+      expect(svg).not.toContain('additive="sum"')
+      expect(svg).not.toContain('calcMode="discrete"')
+      expect(svg).not.toContain('NaN')
+      expect(svg).not.toContain('Infinity')
+
+      const hm = svg.match(headAnimRe)
+      expect(hm).not.toBeNull()
+      const pts = hm![1]!.split(';').map(pair => {
+        const [x, y] = pair.split(',').map(Number)
+        return { x: x!, y: y! }
+      })
+      const angs = hm![2]!.split(';').map(Number)
+      const expectedFrames = pts.length
+      expect(expectedFrames).toBeGreaterThanOrEqual(55)
+      expect(angs.length).toBe(expectedFrames)
+
+      const pathAnimRe = /<path(?![^>]*\/>)[^>]*\sd="([^"]+)"[^>]*><animate attributeName="d" values="([^"]+)" dur="[^"]+" fill="freeze"/g
+      let matched = 0
+      for (const m of svg.matchAll(pathAnimRe)) {
+        matched += 1
+        const baseCmds = cmdSeq(m[1]!)
+        const frames = m[2]!.split(';')
+        expect(frames.length).toBe(expectedFrames)
+        for (const frame of frames) {
+          expect(cmdSeq(frame)).toBe(baseCmds)
+        }
+      }
+      expect(matched).toBeGreaterThanOrEqual(8)
+
+      for (let f = 1; f < pts.length; f++) {
+        const dist = Math.hypot(pts[f]!.x - pts[f - 1]!.x, pts[f]!.y - pts[f - 1]!.y)
+        const dAng = Math.abs(angs[f]! - angs[f - 1]!)
+        expect(dist).toBeLessThanOrEqual(12.0)
+        expect(dAng).toBeLessThanOrEqual(18.0)
+        if (f === 1 || f === pts.length - 1) {
+          // Strict C1/C2 endpoint continuity: zero startup or landing snaps!
+          expect(dist).toBeLessThanOrEqual(3.0)
+          expect(dAng).toBeLessThanOrEqual(3.0)
+        }
+      }
+
+      actionSvgs.push(svg)
+      spot = next
+    }
+
+    // Wrap-around arrival 11 -> 0 keeps left-facing (-1) on subsequent idle/sleep renders
+    expect(buildNaluRailSvg(0, 11, 60, false)).toContain('transform="scale(-1,1)"')
+    expect(buildNaluRailSvg(0, 0, 60, false)).toContain('transform="scale(-1,1)"')
+    expect(buildNaluRailSvg(0, 0, 60, true)).toContain('transform="scale(-1,1)"')
+
+    // Narrow valid width=260 renders cleanly with zero NaN
+    const narrowNalu = buildNaluRailSvg(2, 1, 2, false, 260)
+    expect(narrowNalu).toContain('width="260"')
+    expect(narrowNalu).not.toContain('NaN')
+
+    // Worst-case heavy scene stays safely below 110 KiB
+    const heavy = buildNaluRailSvg(10, 9, 12, false, 720, { alert: true, celebratory: true })
+    expect(heavy.length).toBeLessThanOrEqual(110_000)
+    expect(heavy).toContain('fill="freeze" repeatCount="1"')
+
+    // Signature ocean/dev vignettes render cleanly
+    expect(actionSvgs[0]).toContain('#d49b54') // tick 1: sonar_ping_scope
+    expect(actionSvgs[1]).toContain('#d97757') // tick 2: docker_cargo_float
+    expect(actionSvgs[9]).toContain('>:wq<') // tick 10: vim_wave_wq
+    expect(actionSvgs[11]).toContain('>&#x03BB;<') // tick 12: stack_bubble_rings
+    expect(actionSvgs[15]).toContain('>LGTM<') // tick 16: lgtm_spout
+
+    // Alert vignettes + mood suppression during whale logging sleep (upright z/Z outside scale(-1,1))
+    expect(selectNaluVignette(4, { alert: true })).toBe('context_kelp_clear')
+    expect(selectNaluVignette(8, { alert: true })).toBe('hotfix_biolume_flash')
+    const sleepDeep = buildNaluRailSvg(7, 6, 1, true, 720, { alert: true, celebratory: true })
+    expect(sleepDeep).toContain('class="nalu-sleep"')
+    expect(sleepDeep).toContain('<g transform="scale(-1,1)">')
+    expect(sleepDeep).toContain('>z<animate')
+    expect(sleepDeep).not.toContain('fill="#d97706"')
+    expect(sleepDeep).not.toContain('fill="#eab308"')
+    const flipIdx = sleepDeep.indexOf('<g transform="scale(-1,1)">')
+    const zIdx = sleepDeep.indexOf('>z<animate')
+    expect(zIdx).toBeGreaterThan(flipIdx)
+    expect(sleepDeep.slice(flipIdx, zIdx)).toContain('</g><text ')
+    expect(naluAltText(7, true, 1)).toContain('drifting vertically asleep')
+
+    // Boundary width & NaN/Infinity guards
+    const bad = buildNaluRailSvg(Number.NaN, -3, Number.POSITIVE_INFINITY, false, 180)
+    expect(bad).toContain('width="720"')
+    expect(bad).not.toContain('fill="freeze"')
+    expect(bad).not.toContain('NaN')
+  })
+
+  test('Kiko (Great Hornbill) soars, swoops, & hops along fig bough with 11,172 smooth tech/canopy scenes, invariant topology, and roosting sleep', () => {
+    expect(KIKO_PERCHES.length).toBe(7)
+    expect(KIKO_SPOTS.length).toBe(12)
+    expect(KIKO_MANEUVERS.length).toBe(7)
+    expect(KIKO_STANCES.length).toBe(7)
+    expect(KIKO_VIGNETTES.length).toBe(19)
+    expect(KIKO_VARIETY_PERIOD).toBe(11_172)
+    expect(MAX_KIKO_SVG_CHARS).toBeLessThan(131_072)
+
+    expect(nextKikoSpot(0)).toBe(1)
+    expect(nextKikoSpot(11)).toBe(0)
+    expect(normalizeKikoSpot(-1)).toBe(11)
+    expect(normalizeKikoSpot(Number.NaN)).toBe(0)
+    expect(selectKikoManeuver(1)).toBe('canopy_soar_glide')
+    expect(selectKikoStance(0)).toBe('proud_perch')
+    expect(selectKikoStance(1)).toBe('bill_preen')
+    expect(selectKikoVignette(1)).toBe('fig_snack_perch')
+
+    // Every arrival spot matches travel direction (zero flat flips)
+    expect(KIKO_SPOTS[0]!.facing).toBe(1)
+    for (let i = 1; i < KIKO_SPOTS.length; i++) {
+      const moveDir = KIKO_SPOTS[i]!.xFrac >= KIKO_SPOTS[i - 1]!.xFrac ? 1 : -1
+      expect(KIKO_SPOTS[i]!.facing).toBe(moveDir)
+    }
+
+    // Mathematical proof of full 11,172-refresh non-repeating variety with zero consecutive repeats
+    const seen = new Set<string>()
+    let simSpot = 0
+    let prevMan = ''
+    let prevSt = selectKikoStance(0)
+    let prevVig = ''
+    for (let t = 1; t <= KIKO_VARIETY_PERIOD; t++) {
+      const nxt = nextKikoSpot(simSpot)
+      const sc = selectKikoScene(nxt, simSpot, t)
+      expect(sc.maneuver).not.toBe(prevMan)
+      expect(sc.endStance).not.toBe(prevSt)
+      expect(sc.vignette).not.toBe(prevVig)
+      prevMan = sc.maneuver
+      prevSt = sc.endStance
+      prevVig = sc.vignette
+      seen.add(`${sc.fromSpot}->${sc.toSpot}|${sc.maneuver}|${sc.endStance}|${sc.vignette}`)
+      simSpot = nxt
+    }
+    expect(seen.size).toBe(KIKO_VARIETY_PERIOD)
+    expect(simSpot).toBe(0)
+
+    // Calm resting stances & calm resting props match at idle rest
+    const idlePerch = buildKikoRailSvg(0, 0, 0, false)
+    expect(idlePerch).toContain('width="720" height="112"')
+    expect(idlePerch).not.toContain('fill="freeze"')
+    expect(idlePerch).not.toContain('additive="sum"')
+    expect(idlePerch).not.toContain('>z<')
+
+    const idleMonocle = buildKikoRailSvg(2, 2, 2, false)
+    expect(idleMonocle).toContain('#d49b54') // dapper brass monocle persists calmly at rest!
+    expect(idleMonocle).not.toContain('fill="freeze"')
+    expect(kikoAltText(2, false, 2)).toContain('leaning curiously over the fig bough')
+
+    // Exhaustive 49 (7 maneuvers x 7 stances) render, topology, smoothness & size-ceiling gate
+    const cmdSeq = (d: string) => d.replace(/[^A-Za-z]/g, '')
+    const headAnimRe = /<animateTransform attributeName="transform" type="translate" values="([^"]+)" dur="[^"]+" fill="freeze" repeatCount="1"\/><g><animateTransform attributeName="transform" type="rotate" values="([^"]+)"/
+    const actionSvgs: string[] = []
+    let spot = 0
+    for (let tick = 1; tick <= 49; tick++) {
+      const next = nextKikoSpot(spot)
+      const svg = buildKikoRailSvg(next, spot, tick, false)
+      expect(svg.length).toBeLessThanOrEqual(110_000)
+      expect(svg.length).toBeLessThanOrEqual(MAX_KIKO_SVG_CHARS)
+      expect(svg).toContain('fill="freeze" repeatCount="1"')
+      expect(svg).toContain('<animate attributeName="d"')
+      expect(svg).not.toContain('additive="sum"')
+      expect(svg).not.toContain('calcMode="discrete"')
+      expect(svg).not.toContain('NaN')
+      expect(svg).not.toContain('Infinity')
+
+      const hm = svg.match(headAnimRe)
+      expect(hm).not.toBeNull()
+      const pts = hm![1]!.split(';').map(pair => {
+        const [x, y] = pair.split(',').map(Number)
+        return { x: x!, y: y! }
+      })
+      const angs = hm![2]!.split(';').map(Number)
+      const expectedFrames = pts.length
+      expect(expectedFrames).toBeGreaterThanOrEqual(55)
+      expect(angs.length).toBe(expectedFrames)
+
+      const pathAnimRe = /<path(?![^>]*\/>)[^>]*\sd="([^"]+)"[^>]*><animate attributeName="d" values="([^"]+)" dur="[^"]+" fill="freeze"/g
+      let matched = 0
+      for (const m of svg.matchAll(pathAnimRe)) {
+        matched += 1
+        const baseCmds = cmdSeq(m[1]!)
+        const frames = m[2]!.split(';')
+        expect(frames.length).toBe(expectedFrames)
+        for (const frame of frames) {
+          expect(cmdSeq(frame)).toBe(baseCmds)
+        }
+      }
+      expect(matched).toBeGreaterThanOrEqual(8)
+
+      for (let f = 1; f < pts.length; f++) {
+        const dist = Math.hypot(pts[f]!.x - pts[f - 1]!.x, pts[f]!.y - pts[f - 1]!.y)
+        const dAng = Math.abs(angs[f]! - angs[f - 1]!)
+        expect(dist).toBeLessThanOrEqual(12.0)
+        expect(dAng).toBeLessThanOrEqual(18.0)
+        if (f === 1 || f === pts.length - 1) {
+          // Strict C1/C2 endpoint continuity: zero startup or landing snaps!
+          expect(dist).toBeLessThanOrEqual(3.0)
+          expect(dAng).toBeLessThanOrEqual(3.0)
+        }
+      }
+
+      actionSvgs.push(svg)
+      spot = next
+    }
+
+    // Wrap-around arrival 11 -> 0 keeps left-facing (-1) on subsequent idle/sleep renders
+    expect(buildKikoRailSvg(0, 11, 60, false)).toContain('transform="scale(-1,1)"')
+    expect(buildKikoRailSvg(0, 0, 60, false)).toContain('transform="scale(-1,1)"')
+    expect(buildKikoRailSvg(0, 0, 60, true)).toContain('transform="scale(-1,1)"')
+
+    // Narrow valid width=260 renders cleanly with zero NaN
+    const narrowKiko = buildKikoRailSvg(2, 1, 2, false, 260)
+    expect(narrowKiko).toContain('width="260"')
+    expect(narrowKiko).not.toContain('NaN')
+
+    // Worst-case heavy scene stays safely below 110 KiB
+    const heavy = buildKikoRailSvg(10, 9, 12, false, 720, { alert: true, celebratory: true })
+    expect(heavy.length).toBeLessThanOrEqual(110_000)
+    expect(heavy).toContain('fill="freeze" repeatCount="1"')
+
+    // Signature hornbill/dev vignettes render cleanly
+    expect(actionSvgs[1]).toContain('#d49b54') // tick 2: brass_monocle_review
+    expect(actionSvgs[2]).toContain('#38bdf8') // tick 3: mini_terminal_branch
+    expect(actionSvgs[9]).toContain('>:wq<') // tick 10: vim_chirp_wq
+    expect(actionSvgs[11]).toContain('>&#x03BB;<') // tick 12: bracket_toss
+    expect(actionSvgs[15]).toContain('>LGTM<') // tick 16: lgtm_feather_stamp
+
+    // Alert vignettes + roosting sleep (upright z/Z outside scale(-1,1), mood suppressed)
+    expect(selectKikoVignette(4, { alert: true })).toBe('context_feather_sweep')
+    expect(selectKikoVignette(8, { alert: true })).toBe('hotfix_ember_catch')
+    const sleepRoost = buildKikoRailSvg(7, 6, 1, true, 720, { alert: true, celebratory: true })
+    expect(sleepRoost).toContain('class="kiko-sleep"')
+    expect(sleepRoost).toContain('<g transform="scale(-1,1)">')
+    expect(sleepRoost).toContain('>z<animate')
+    expect(sleepRoost).not.toContain('fill="#d97706"')
+    expect(sleepRoost).not.toContain('fill="#eab308"')
+    const flipIdx = sleepRoost.indexOf('<g transform="scale(-1,1)">')
+    const zIdx = sleepRoost.indexOf('>z<animate')
+    expect(zIdx).toBeGreaterThan(flipIdx)
+    expect(sleepRoost.slice(flipIdx, zIdx)).toContain('</g><text ')
+    expect(kikoAltText(7, true, 1)).toContain('roosting asleep')
+
+    // Boundary width & NaN/Infinity guards
+    const bad = buildKikoRailSvg(Number.NaN, -3, Number.POSITIVE_INFINITY, false, 180)
+    expect(bad).toContain('width="720"')
+    expect(bad).not.toContain('fill="freeze"')
+    expect(bad).not.toContain('NaN')
+  })
+
+  test('Companion switcher cycles Capu -> Nalu -> Kiko -> Capu, persists via store, hides cleanly when collapsed/terminal, and stays under SVG limit on Refresh', async ($, on) => {
+    expect(MASCOT_IDS).toEqual(['capu', 'nalu', 'kiko'])
+    expect(MASCOT_NAMES).toEqual({ capu: 'Capu', nalu: 'Nalu', kiko: 'Kiko' })
+    expect(normalizeMascot('whale')).toBe('nalu')
+    expect(normalizeMascot('hornbill')).toBe('kiko')
+    expect(normalizeMascot('unknown')).toBe('capu')
+    expect(nextMascot('capu')).toBe('nalu')
+    expect(nextMascot('nalu')).toBe('kiko')
+    expect(nextMascot('kiko')).toBe('capu')
+    expect(mascotAltText('nalu', 0, false, 0)).toContain('Nalu')
+    expect(mascotAltText('kiko', 0, false, 0)).toContain('Kiko')
+    expect(buildMascotRailSvg('nalu', 0, 0, 0, false)).toContain('class="nalu-actor"')
+    expect(buildMascotRailSvg('kiko', 0, 0, 0, false)).toContain('class="kiko-actor"')
+
+    const storeMap = new Map<string, unknown>()
+    on('store.get', (_$, e) => ({ value: storeMap.get(e.key) }) as never)
+    on('store.set', (_$, e) => {
+      storeMap.set(e.key, e.value)
+      return { value: undefined } as never
+    })
+    on('env.get', (_$, e) => ({ value: e.name === 'HOME' ? '/home/u' : undefined }))
+    on('session.repo', () => ({ value: { root: '/repo/wayfarer' } }) as never)
+    on('session.id', () => ({ value: 's-mascots' }))
+    on('ui.toast', () => ({ value: undefined }) as never)
+    on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '' } }) as never)
+    on('fs.exists', () => ({ value: false }) as never)
+    on('fs.read', (_$, e) => {
+      if (e.path.endsWith('projects.json')) {
+        return {
+          value: JSON.stringify({
+            projects: { p1: { id: 'p1', name: 'wayfarer', path: '/repo/wayfarer', enabled: true } },
+          }),
+        }
+      }
+      return { deny: 'missing' } as never
+    })
+    on('session.start', (_$, e) => ({ cwd: e.cwd }))
+    on('ui.render', () => ({ type: 'Text', children: [''] }) as never)
+
+    await $.session.start({ cwd: '/repo/wayfarer', surface: null } as never)
+
+    const collectNodes = (node: unknown, out: Record<string, unknown>[] = []): Record<string, unknown>[] => {
+      if (!node || typeof node !== 'object') return out
+      if (Array.isArray(node)) {
+        for (const child of node) collectNodes(child, out)
+        return out
+      }
+      const rec = node as Record<string, unknown>
+      out.push(rec)
+      if (rec.children !== undefined) collectNodes(rec.children, out)
+      if (rec.props && typeof rec.props === 'object') {
+        const p = rec.props as Record<string, unknown>
+        if (p.children !== undefined) collectNodes(p.children, out)
+      }
+      return out
+    }
+    const propOf = (node: Record<string, unknown>, key: string): unknown => {
+      if (key in node) return node[key]
+      if (node.props && typeof node.props === 'object') return (node.props as Record<string, unknown>)[key]
+      return undefined
+    }
+    const railSvgOf = (nodes: Record<string, unknown>[]) =>
+      nodes.find(n => typeof propOf(n, 'source') === 'string' && String(propOf(n, 'source')).includes('height="112"'))
+    const desktopEvent = { component: 'AbovePrompt', surface: 'desktop', props: { hasSurvey: false } } as never
+    const terminalEvent = { component: 'AbovePrompt', surface: 'terminal', props: { hasSurvey: false, bodyColumns: 80 } } as never
+
+    // Initial render draws Capu + `⇄` switcher before pressing
+    const initialNodes = collectNodes(await $.ui.render(desktopEvent))
+    expect(initialNodes.find(n => propOf(n, 'label') === 'Capu ▴')).toBeDefined()
+    expect(initialNodes.find(n => propOf(n, 'label') === '⇄')).toBeDefined()
+
+    // Switch Capu -> Nalu (calm at rest on switch, persists to store)
+    await $.ui.press({ plugin: 'promptyq', key: 'pq-mascot-next' } as never)
+    expect(storeMap.get('mascot')).toBe('nalu')
+    const naluNodes = collectNodes(await $.ui.render(desktopEvent))
+    const naluSvg = String(propOf(railSvgOf(naluNodes)!, 'source'))
+    expect(naluSvg).toContain('class="nalu-actor"')
+    expect(naluSvg).not.toContain('fill="freeze"')
+    expect(naluNodes.find(n => propOf(n, 'label') === 'Nalu ▴')).toBeDefined()
+    expect(naluNodes.find(n => propOf(n, 'label') === '⇄')).toBeDefined()
+
+    // Refresh while Nalu active plays smooth animation within 120 KiB
+    await $.ui.press({ plugin: 'promptyq', key: 'pq-refresh' } as never)
+    const naluAnimSvg = String(propOf(railSvgOf(collectNodes(await $.ui.render(desktopEvent)))!, 'source'))
+    expect(naluAnimSvg).toContain('class="nalu-actor"')
+    expect(naluAnimSvg).toContain('fill="freeze" repeatCount="1"')
+    expect(naluAnimSvg.length).toBeLessThanOrEqual(MAX_NALU_SVG_CHARS)
+
+    // Switch Nalu -> Kiko and verify background session.start preserves Kiko
+    await $.ui.press({ plugin: 'promptyq', key: 'pq-mascot-next' } as never)
+    expect(storeMap.get('mascot')).toBe('kiko')
+    await $.session.start({ cwd: '/repo/wayfarer', surface: null } as never)
+    const kikoNodes = collectNodes(await $.ui.render(desktopEvent))
+    const kikoSvg = String(propOf(railSvgOf(kikoNodes)!, 'source'))
+    expect(kikoSvg).toContain('class="kiko-actor"')
+    expect(kikoNodes.find(n => propOf(n, 'label') === 'Kiko ▴')).toBeDefined()
+
+    // Refresh while Kiko active plays smooth animation within 120 KiB
+    await $.ui.press({ plugin: 'promptyq', key: 'pq-refresh' } as never)
+    const kikoAnimSvg = String(propOf(railSvgOf(collectNodes(await $.ui.render(desktopEvent)))!, 'source'))
+    expect(kikoAnimSvg).toContain('class="kiko-actor"')
+    expect(kikoAnimSvg).toContain('fill="freeze" repeatCount="1"')
+    expect(kikoAnimSvg.length).toBeLessThanOrEqual(MAX_KIKO_SVG_CHARS)
+
+    // Collapsing hides both rail AND ⇄ switcher; terminal hides all companion controls
+    await $.ui.press({ plugin: 'promptyq', key: 'pq-capu-toggle' } as never)
+    const collapsedNodes = collectNodes(await $.ui.render(desktopEvent))
+    expect(railSvgOf(collapsedNodes)).toBeUndefined()
+    expect(collapsedNodes.find(n => propOf(n, 'label') === '⇄')).toBeUndefined()
+    expect(collapsedNodes.find(n => propOf(n, 'label') === 'Kiko ▾')).toBeDefined()
+
+    const termNodes = collectNodes(await $.ui.render(terminalEvent))
+    expect(railSvgOf(termNodes)).toBeUndefined()
+    expect(termNodes.find(n => propOf(n, 'label') === '⇄')).toBeUndefined()
   })
 })

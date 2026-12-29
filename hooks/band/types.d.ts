@@ -1,5 +1,7 @@
 export type BandMode = 'off' | 'on'
 
+export type MascotId = 'capu' | 'nalu' | 'kiko'
+
 export type HabitScore = {
   label: string
   shortLabel: string
@@ -44,6 +46,7 @@ export type PromptyQBandState = {
   capuPrevSpot: number
   capuTick: number
   capuVisible: boolean
+  mascot: MascotId
 }
 
 declare module 'claude-code' {
