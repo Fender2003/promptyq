@@ -1,16 +1,13 @@
-// Kiko — Pure, zero-dependency articulated Great Hornbill (Buceros bicornis)
-// ("Canopy Aviator Engineer Companion") SVG 1.1 SMIL engine for Claude Desktop AbovePrompt Band.
+// Kiko v2 — Naturalist-reference Great Hornbill (Buceros bicornis)
+// SVG 1.1 SMIL companion engine for Claude Desktop AbovePrompt Band.
 //
-// Design invariants (1:1 parity with Capu v2 & Nalu):
-// 1. Calm at rest: zero continuous looping distraction. On initial load or after a refresh
-//    transition completes (fill="freeze", repeatCount="1"), Kiko perches peacefully along the
-//    tropical fig bough with only a gentle ~6.2s natural eye blink.
-// 2. Full 3D canopy space (720x112, transparent): soaring thermal glides high above the bough,
-//    dramatic under-branch swoops, authentic hornbill branch side-hops & wild-fig tosses,
-//    hover-inspect landings, and tucked-bill roosting sleep when paused.
-// 3. Exact spatial & stance continuity across every Refresh (zero jarring jumps or paper flips).
-// 4. 11,172 unique non-repeating scenes (12 patrol edges x 7 maneuvers x 7 stances x 19 vignettes),
-//    strictly below Claude Desktop's 128 KiB <Svg> character cap (MAX_KIKO_SVG_CHARS = 120_000).
+// Built from real Buceros bicornis anatomy & avian flight mechanics:
+// 1. True 2-joint articulated wings (shoulder -> carpal wrist -> broad white-tipped primaries):
+//    deliberate slow heavy hornbill flaps -> serene horizontal glide -> upright tail-fanning flare landing!
+// 2. Concave saddle-topped yellow "bicornis" casque with black front horn, massive banana-curved bill,
+//    crimson eye in black mask, butter-yellow neck, white lower belly, and long black-banded white tail.
+// 3. Calm at rest (fill="freeze" repeatCount="1" on manual Refresh only; only ~6.2s natural blink).
+// 4. 11,172 unique non-repeating natural rainforest scenes strictly below Claude Desktop's 128 KiB limit.
 
 import {
   HEIGHT,
@@ -95,11 +92,11 @@ export function selectKikoManeuver(tick: number): KikoManeuver {
 export function selectKikoVignette(tick: number, opts?: KikoMoodOpts): KikoVignette {
   const n = KIKO_VIGNETTES.length
   const t = safeNonNegTick(tick)
-  if (t < 1) return 'none_pure_canopy'
+  if (t < 1) return 'none_calm_canopy'
   if (opts?.alert && t % 4 === 0) {
-    return t % 8 === 0 ? 'hotfix_ember_catch' : 'context_feather_sweep'
+    return t % 8 === 0 ? 'gentle_rain_drizzle' : 'morning_mist_wisp'
   }
-  return KIKO_VIGNETTES[(t - 1) % n] ?? 'none_pure_canopy'
+  return KIKO_VIGNETTES[(t - 1) % n] ?? 'none_calm_canopy'
 }
 
 export function selectKikoScene(
@@ -171,7 +168,7 @@ export function buildKikoRailSvg(
 
   const renderIdleSvg = (): string => {
     const idlePose = restingPoseForKikoStance(curStance, curX, safeW, restFacing)
-    const idleVignette = tick > 0 ? selectKikoVignette(tick, opts) : 'none_pure_canopy'
+    const idleVignette = tick > 0 ? selectKikoVignette(tick, opts) : 'none_calm_canopy'
     const { canopyBack, boughMid } = renderFigBoughLayer(safeW, null, 0, celebratory)
     const { backLayer, frontLayer } = renderKikoScene(
       [idlePose],

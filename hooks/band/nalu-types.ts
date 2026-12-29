@@ -1,6 +1,5 @@
-// Core types, articulated cetacean spine kinematics, dynamic ocean wave ribbon physics,
-// and math utilities for Nalu — the Humpback Whale (Megaptera novaeangliae) companion
-// SVG 1.1 SMIL engine for Claude Desktop AbovePrompt Band.
+// Core types, naturalist-reference Humpback Whale (Megaptera novaeangliae) spine & hinged-jaw
+// kinematics, horizontal 3/4-perspective fluke physics, and translucent ocean wave math for Nalu v2.
 
 export type Vec2 = { x: number; y: number }
 
@@ -11,43 +10,43 @@ export type NaluSpot = {
 }
 
 export type NaluStance =
-  | 'surface_float'
-  | 'under_cruise'
-  | 'spyhop_peek'
-  | 'belly_lounge'
-  | 'fluke_balance'
-  | 'fin_rest'
-  | 'deep_drift'
+  | 'calm_glide_rest'
+  | 'surface_breathe'
+  | 'shallow_drift'
+  | 'gentle_rise_gaze'
+  | 'deep_ocean_rest'
+  | 'arch_float'
+  | 'cove_cruise_rest'
 
 export type NaluManeuver =
-  | 'graceful_breach'
-  | 'underwater_glide'
-  | 'porpoise_arc'
-  | 'pectoral_wave_swim'
-  | 'fluke_up_dive'
-  | 'bubble_net_sweep'
-  | 'surface_cruise_mist'
+  | 'blowhole_spout_glide'
+  | 'fish_school_lunge'
+  | 'ocean_breach_jump'
+  | 'fluke_sounding_dive'
+  | 'bubble_net_feast'
+  | 'surface_porpoise_roll'
+  | 'deep_majestic_glide'
 
 export type NaluVignette =
-  | 'sonar_ping_scope'
-  | 'docker_cargo_float'
-  | 'message_bottle_pr'
-  | 'bug_jelly_boop'
-  | 'git_stream_merge'
-  | 'submarine_periscope'
-  | 'cache_pearl_bubble'
-  | 'none_pure_ocean'
-  | 'context_kelp_clear'
-  | 'vim_wave_wq'
-  | 'paper_boat_deploy'
-  | 'stack_bubble_rings'
-  | 'ping_sonar_pulse'
-  | 'abyssal_lantern_pearl'
-  | 'hotfix_biolume_flash'
-  | 'lgtm_spout'
-  | 'coffee_thermos_bob'
-  | 'starfish_highfive'
-  | 'none_sunbeam_drift'
+  | 'school_silver_minnows'
+  | 'drifting_moon_jelly'
+  | 'coral_sea_turtle'
+  | 'silver_fish_scatter'
+  | 'tall_mist_rainbow'
+  | 'floating_driftwood_tern'
+  | 'bubble_ring_chain'
+  | 'none_calm_sea'
+  | 'seaweed_drift_clear'
+  | 'surface_foam_wake'
+  | 'flying_fish_skim'
+  | 'pelican_flyby'
+  | 'krill_shimmer_cloud'
+  | 'biolume_motes_calm'
+  | 'hydrothermal_bubbles'
+  | 'sunbeam_shimmer_rays'
+  | 'nautilus_drift'
+  | 'starfish_current_float'
+  | 'none_gentle_swell'
 
 export type NaluExpression = 'calm' | 'curious' | 'focused' | 'happy'
 
@@ -72,32 +71,38 @@ export type NaluScenePlan = {
 
 export type NaluPose = {
   dir: 1 | -1
+  /** Mid-body center of mass in world coordinates. */
   cx: number
   cy: number
   /** Body pitch in local forward-right space (degrees: negative = nose up, positive = nose down). */
   pitch: number
-  /** Continuous spinal curvature in degrees (positive = dorsal arch, negative = ventral curve). */
+  /** Smooth dorsal/ventral spinal curvature (degrees: positive = dorsal arch, negative = upward scoop). */
   spineBend: number
-  /** Peduncle / tail-stock swing angle in degrees. */
+  /** Hinged lower jaw engulfment opening (0 = closed sleek mouth, 1 = wide lunge-feed gulp with ballooned throat pleats!). */
+  jawOpen: number
+  /** Caudal peduncle vertical swimming wave angle (degrees). */
   tailPhase: number
-  /** Crescent tail fluke pitch relative to peduncle in degrees. */
+  /** Horizontal tail flukes hydrodynamic pitch relative to peduncle (degrees, lagging tailPhase). */
   flukePitch: number
-  /** Visual spread multiplier for the twin fluke lobes (0.65..1.25). */
-  flukeSpread: number
-  /** Near scalloped pectoral flipper sweep angle (degrees: negative = raised toward surface). */
+  /** Subtle 3/4 perspective roll of the horizontal tail flukes (0.55..1.25; widens when diving/breaching). */
+  flukePerspective: number
+  /** Near scalloped pectoral flipper gentle hydrofoil sweep (degrees: 0 = sleek natural sweep back-down, negative = forward/lift in breach). */
   nearFinAngle: number
-  /** Near pectoral flipper graceful tip curl (-1..1). */
+  /** Near flipper soft hydrofoil curvature (-0.4..0.6). */
   nearFinCurve: number
-  /** Far pectoral flipper sweep angle (degrees). */
+  /** Far pectoral flipper gentle hydrofoil sweep (degrees). */
   farFinAngle: number
-  /** Optional twin vapor mist spout progression (0..1; 0 at rest). */
+  /** Billowing twin V-shaped blowhole vapor mist spout progression (0..1; 0 at rest). */
   spoutProg: number
-  /** Optional waterline splash crest progression (0..1; 0 at rest). */
+  /** Waterline breach/re-entry spray droplets progression (0..1; 0 at rest). */
   splashProg: number
   splashX: number
-  /** Optional rising bubble-net curtain progression (0..1; 0 at rest). */
+  /** Rising bubble-net curtain progression (0..1; 0 at rest). */
   bubbleProg: number
   bubbleX: number
+  /** Lunge-feeding school of tiny silver fish progression (0..1; 0 at rest). */
+  fishFeedProg: number
+  fishFeedX: number
   /** Dynamic ocean surface wave swell parameters. */
   waveForceX: number
   waveDeflect: number
@@ -106,38 +111,40 @@ export type NaluPose = {
 }
 
 export type NaluSpineRig = {
-  rostrum: Vec2
+  rostrumTip: Vec2
+  jawTip: Vec2
   head: Vec2
   headAngleDeg: number
+  eyePos: Vec2
+  blowhole: Vec2
   shoulder: Vec2
   mid: Vec2
   dorsal: Vec2
   peduncle: Vec2
   tailBase: Vec2
-  flukeTip: Vec2
+  flukeAngleRad: number
   nearFinBase: Vec2
   nearFinTip: Vec2
   farFinBase: Vec2
   farFinTip: Vec2
-  blowhole: Vec2
 }
 
 export const HEIGHT = 112
-export const WAVE_Y_BASE = 48
+export const WAVE_Y_BASE = 46
 
-// 7 evenly spaced ocean stations across the 720px translucent waterline (~84px per step)
+// 7 generous, evenly spaced ocean stations across the 720px rail (with comfortable clearance for a full 100px whale)
 export const NALU_PERCHES: readonly NaluSpot[] = [
-  { xFrac: 0.15, facing: 1, label: 'near the sunlit left cove' },
-  { xFrac: 0.265, facing: 1, label: 'along the gentle left swell' },
-  { xFrac: 0.38, facing: 1, label: 'in the left-center current' },
-  { xFrac: 0.50, facing: 1, label: 'at the open-water crest' },
-  { xFrac: 0.62, facing: -1, label: 'past the right-center drift' },
-  { xFrac: 0.735, facing: -1, label: 'by the right kelp shelf' },
-  { xFrac: 0.85, facing: -1, label: 'in the calm right bay' },
+  { xFrac: 0.17, facing: 1, label: 'near the sunlit left cove' },
+  { xFrac: 0.28, facing: 1, label: 'along the gentle left swell' },
+  { xFrac: 0.39, facing: 1, label: 'in the left-center current' },
+  { xFrac: 0.50, facing: 1, label: 'in the open sunlit water' },
+  { xFrac: 0.61, facing: -1, label: 'past the right-center drift' },
+  { xFrac: 0.72, facing: -1, label: 'by the right ocean shelf' },
+  { xFrac: 0.83, facing: -1, label: 'in the calm right bay' },
 ]
 
 // 12-step smooth ping-pong patrol across all 7 ocean stations.
-// Every arrival matches its natural swim travel direction (zero flat paper-cutout flips!).
+// Every arrival faces its travel direction so Nalu NEVER snaps or paper-flips!
 export const NALU_PATROL: readonly number[] = [0, 1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1]
 
 export const NALU_SPOTS: readonly NaluSpot[] = NALU_PATROL.map((perchIdx, stepIdx) => {
@@ -152,45 +159,45 @@ export const NALU_SPOTS: readonly NaluSpot[] = NALU_PATROL.map((perchIdx, stepId
 })
 
 export const NALU_STANCES: readonly NaluStance[] = [
-  'surface_float',
-  'under_cruise',
-  'spyhop_peek',
-  'belly_lounge',
-  'fluke_balance',
-  'fin_rest',
-  'deep_drift',
+  'calm_glide_rest',
+  'surface_breathe',
+  'shallow_drift',
+  'gentle_rise_gaze',
+  'deep_ocean_rest',
+  'arch_float',
+  'cove_cruise_rest',
 ]
 
 export const NALU_MANEUVERS: readonly NaluManeuver[] = [
-  'graceful_breach',
-  'underwater_glide',
-  'porpoise_arc',
-  'pectoral_wave_swim',
-  'fluke_up_dive',
-  'bubble_net_sweep',
-  'surface_cruise_mist',
+  'blowhole_spout_glide',
+  'fish_school_lunge',
+  'ocean_breach_jump',
+  'fluke_sounding_dive',
+  'bubble_net_feast',
+  'surface_porpoise_roll',
+  'deep_majestic_glide',
 ]
 
 export const NALU_VIGNETTES: readonly NaluVignette[] = [
-  'sonar_ping_scope',
-  'docker_cargo_float',
-  'message_bottle_pr',
-  'bug_jelly_boop',
-  'git_stream_merge',
-  'submarine_periscope',
-  'cache_pearl_bubble',
-  'none_pure_ocean',
-  'context_kelp_clear',
-  'vim_wave_wq',
-  'paper_boat_deploy',
-  'stack_bubble_rings',
-  'ping_sonar_pulse',
-  'abyssal_lantern_pearl',
-  'hotfix_biolume_flash',
-  'lgtm_spout',
-  'coffee_thermos_bob',
-  'starfish_highfive',
-  'none_sunbeam_drift',
+  'school_silver_minnows',
+  'drifting_moon_jelly',
+  'coral_sea_turtle',
+  'silver_fish_scatter',
+  'tall_mist_rainbow',
+  'floating_driftwood_tern',
+  'bubble_ring_chain',
+  'none_calm_sea',
+  'seaweed_drift_clear',
+  'surface_foam_wake',
+  'flying_fish_skim',
+  'pelican_flyby',
+  'krill_shimmer_cloud',
+  'biolume_motes_calm',
+  'hydrothermal_bubbles',
+  'sunbeam_shimmer_rays',
+  'nautilus_drift',
+  'starfish_current_float',
+  'none_gentle_swell',
 ]
 
 // 12 patrol edges * 49 de-correlated (maneuver x stance) pairs * 19 vignettes = 11,172 unique scenes!
@@ -199,23 +206,23 @@ export const NALU_VARIETY_PERIOD =
 
 export function isDeepNaluStance(stance: NaluStance): boolean {
   return (
-    stance === 'under_cruise' ||
-    stance === 'fluke_balance' ||
-    stance === 'fin_rest' ||
-    stance === 'deep_drift'
+    stance === 'calm_glide_rest' ||
+    stance === 'gentle_rise_gaze' ||
+    stance === 'deep_ocean_rest' ||
+    stance === 'cove_cruise_rest'
   )
 }
 
 /**
- * 5 calm resting-prop vignettes that persist serenely at rest (pixel-exact match between t=1 freeze & static idle).
+ * 5 calm resting marine companions that remain serenely present at rest (matching t=1 freeze pixel-for-pixel).
  */
 export function isCalmNaluRestPropVignette(vignette: NaluVignette): boolean {
   return (
-    vignette === 'sonar_ping_scope' ||
-    vignette === 'docker_cargo_float' ||
-    vignette === 'message_bottle_pr' ||
-    vignette === 'submarine_periscope' ||
-    vignette === 'abyssal_lantern_pearl'
+    vignette === 'school_silver_minnows' ||
+    vignette === 'drifting_moon_jelly' ||
+    vignette === 'coral_sea_turtle' ||
+    vignette === 'floating_driftwood_tern' ||
+    vignette === 'biolume_motes_calm'
   )
 }
 
@@ -243,6 +250,18 @@ export function smootherstep(t: number): number {
   return c * c * c * (c * (c * 6 - 15) + 10)
 }
 
+/**
+ * Heavy-inertia cetacean glide curve: accelerates softly, carries smooth mass, then spends the
+ * final ~35% coasting gracefully to zero velocity with ZERO abrupt stop!
+ */
+export function heavyGlideEase(t: number): number {
+  const c = clamp(t, 0, 1)
+  // Blend gentle start (t^2) with long quartic coasting settle (1 - (1-t)^4)
+  const startIn = c * c * (3 - 2 * c)
+  const longCoast = 1 - Math.pow(1 - c, 4)
+  return lerp(startIn, longCoast, smoothstep(clamp((c - 0.18) / 0.55, 0, 1)))
+}
+
 export function easeOutCubic(t: number): number {
   const c = clamp(t, 0, 1)
   const inv = 1 - c
@@ -262,8 +281,8 @@ export function waveBaseY(x: number, width: number, phase = 0): number {
   const u = clamp(x / width, 0, 1)
   return (
     WAVE_Y_BASE -
-    2.5 * Math.sin(u * Math.PI * 3.0 - 0.35 + phase) +
-    1.05 * Math.cos(u * Math.PI * 5.2 - phase * 0.7)
+    2.4 * Math.sin(u * Math.PI * 3.0 - 0.35 + phase) +
+    1.0 * Math.cos(u * Math.PI * 5.0 - phase * 0.65)
   )
 }
 
@@ -276,9 +295,8 @@ export function waveYWithSwell(
 ): number {
   const base = waveBaseY(x, width, phase)
   if (Math.abs(deflect) < 0.01) return base
-  const d = (x - forceX) / 56
-  // Central swell + subtle flanking ring ripple
-  return base + deflect * Math.exp(-(d * d)) * Math.cos(d * 1.45)
+  const d = (x - forceX) / 62
+  return base + deflect * Math.exp(-(d * d)) * Math.cos(d * 1.35)
 }
 
 export function naluSpotX(spotIndex: number, width: number): number {
@@ -288,8 +306,11 @@ export function naluSpotX(spotIndex: number, width: number): number {
 }
 
 /**
- * Computes the complete articulated 5-segment cetacean spine, blowhole, pectoral flipper tips,
- * and crescent tail fluke joints from a compact `NaluPose` in world coordinates.
+ * Computes the complete naturalist-proportioned Humpback Whale skeleton (~98px nose-to-flukes):
+ * - Broad flat-topped knobby rostrum & articulated hinged lower jaw for fish lunge-feeding
+ * - Authentic low-set eye right above the rear corner of the sweeping mouthline
+ * - Long scalloped pectoral flippers (~1/3 total body length, sweeping naturally down & back)
+ * - Muscular tapered caudal peduncle driving horizontal 3/4-perspective notched flukes!
  */
 export function computeNaluRig(p: NaluPose): NaluSpineRig {
   const d = p.dir
@@ -297,6 +318,7 @@ export function computeNaluRig(p: NaluPose): NaluSpineRig {
   const bendRad = degToRad(p.spineBend)
   const tailRad = degToRad(p.tailPhase)
   const flukeRad = degToRad(p.flukePitch)
+  const jaw = clamp(p.jawOpen, 0, 1)
 
   const fwd = (angRad: number, len: number): Vec2 => ({
     x: d * Math.cos(angRad) * len,
@@ -309,71 +331,97 @@ export function computeNaluRig(p: NaluPose): NaluSpineRig {
 
   const mid: Vec2 = { x: p.cx, y: p.cy }
 
-  // Forward segments: mid -> shoulder -> head -> rostrum tip (fuller majestic humpback scale)
-  const shAng = pitchRad - bendRad * 0.25
-  const shStep = fwd(shAng, 12.2)
+  // Anterior spine: mid -> heavy chest shoulder -> head/mouth corner -> knobby upper rostrum & hinged lower jaw
+  const shAng = pitchRad - bendRad * 0.22
+  const shStep = fwd(shAng, 14.5)
   const shoulder: Vec2 = { x: mid.x + shStep.x, y: mid.y + shStep.y }
 
-  const headAng = pitchRad - bendRad * 0.55
-  const headStep = fwd(headAng, 11.8)
+  const headAng = pitchRad - bendRad * 0.48
+  const headStep = fwd(headAng, 13.5)
   const head: Vec2 = { x: shoulder.x + headStep.x, y: shoulder.y + headStep.y }
 
-  const rostStep = fwd(headAng, 12.2)
-  const rostrum: Vec2 = { x: head.x + rostStep.x, y: head.y + rostStep.y }
+  // Upper rostrum tilts slightly upward when engulfing fish; lower jaw swings wide downward!
+  const upperJawAng = headAng - degToRad(18 * jaw)
+  const rostStep = fwd(upperJawAng, 18.5)
+  const rostrumTip: Vec2 = { x: head.x + rostStep.x, y: head.y + rostStep.y }
 
-  // Blowhole sits cleanly on the upper dorsal crest just behind the brow
-  const bhUp = up(headAng, 7.2)
-  const bhBack = fwd(headAng, -2.2)
-  const blowhole: Vec2 = { x: head.x + bhUp.x + bhBack.x, y: head.y + bhUp.y + bhBack.y }
+  const lowerJawAng = headAng + degToRad(38 * jaw)
+  const jawStep = fwd(lowerJawAng, 18.0)
+  const jawDown = up(lowerJawAng, -2.6 - jaw * 2.4)
+  const jawTip: Vec2 = {
+    x: head.x + jawStep.x + jawDown.x,
+    y: head.y + jawStep.y + jawDown.y,
+  }
 
-  // Aft segments: mid -> dorsal hump -> peduncle -> tail base -> fluke tip
-  const dorAng = pitchRad + bendRad * 0.35
-  const dorStep = fwd(dorAng, -12.8)
+  // Real Humpback eye sits LOW, right behind & slightly above the rear corner of the long mouthline!
+  const eyeBack = fwd(headAng, -1.8)
+  const eyeOff = up(headAng, -0.6)
+  const eyePos: Vec2 = { x: head.x + eyeBack.x + eyeOff.x, y: head.y + eyeBack.y + eyeOff.y }
+
+  // Twin blowhole crest on top of head just ahead of the shoulder
+  const bhBack = fwd(headAng, -2.6)
+  const bhUp = up(headAng, 7.6)
+  const blowhole: Vec2 = { x: head.x + bhBack.x + bhUp.x, y: head.y + bhBack.y + bhUp.y }
+
+  // Posterior spine: mid -> low dorsal hump & fin -> muscular peduncle -> narrow tail wrist -> horizontal flukes
+  const dorAng = pitchRad + bendRad * 0.30
+  const dorStep = fwd(dorAng, -15.5)
   const dorsal: Vec2 = { x: mid.x + dorStep.x, y: mid.y + dorStep.y }
 
-  const pedAng = dorAng + bendRad * 0.45 + tailRad * 0.55
-  const pedStep = fwd(pedAng, -13.0)
+  const pedAng = dorAng + bendRad * 0.42 + tailRad * 0.55
+  const pedStep = fwd(pedAng, -15.0)
   const peduncle: Vec2 = { x: dorsal.x + pedStep.x, y: dorsal.y + pedStep.y }
 
-  const tbAng = pedAng + tailRad * 0.55
-  const tbStep = fwd(tbAng, -11.4)
+  const tbAng = pedAng + tailRad * 0.52
+  const tbStep = fwd(tbAng, -13.0)
   const tailBase: Vec2 = { x: peduncle.x + tbStep.x, y: peduncle.y + tbStep.y }
 
-  const flkAng = tbAng + flukeRad
-  const flkStep = fwd(flkAng, -10.4)
-  const flukeTip: Vec2 = { x: tailBase.x + flkStep.x, y: tailBase.y + flkStep.y }
+  const flukeAngleRad = tbAng + flukeRad
 
-  // Long scalloped humpback pectoral flippers (~1/3 body length!) attached at lower shoulder
-  const nearBaseOff = up(shAng, -5.0)
-  const nearFinBase: Vec2 = { x: shoulder.x + nearBaseOff.x, y: shoulder.y + nearBaseOff.y }
-  const nearFinAng = shAng + degToRad(132 + p.nearFinAngle)
-  const nearFinVec = fwd(nearFinAng, 23.0)
-  const nearFinTip: Vec2 = { x: nearFinBase.x + nearFinVec.x, y: nearFinBase.y + nearFinVec.y }
-
-  const farBaseOff = up(shAng, -3.6)
-  const farFwdOff = fwd(shAng, 3.6)
-  const farFinBase: Vec2 = {
-    x: shoulder.x + farBaseOff.x + farFwdOff.x,
-    y: shoulder.y + farBaseOff.y + farFwdOff.y,
+  // Iconic long scalloped humpback pectoral flippers (~31px = 1/3 total body length!), sweeping naturally back-down!
+  const nearSocket = up(shAng, -5.2)
+  const nearBack = fwd(shAng, -1.2)
+  const nearFinBase: Vec2 = {
+    x: shoulder.x + nearSocket.x + nearBack.x,
+    y: shoulder.y + nearSocket.y + nearBack.y,
   }
-  const farFinAng = shAng + degToRad(122 + p.farFinAngle)
-  const farFinVec = fwd(farFinAng, 19.2)
-  const farFinTip: Vec2 = { x: farFinBase.x + farFinVec.x, y: farFinBase.y + farFinVec.y }
+  const nearFinAng = shAng + degToRad(134 + p.nearFinAngle)
+  const nearFinVec = fwd(nearFinAng, 30.5)
+  const nearFinTip: Vec2 = {
+    x: nearFinBase.x + nearFinVec.x,
+    y: nearFinBase.y + nearFinVec.y,
+  }
+
+  // Far pectoral flipper peeking cleanly under the chest slightly forward of the near flipper
+  const farSocket = up(shAng, -5.6)
+  const farFwd = fwd(shAng, 5.2)
+  const farFinBase: Vec2 = {
+    x: shoulder.x + farSocket.x + farFwd.x,
+    y: shoulder.y + farSocket.y + farFwd.y,
+  }
+  const farFinAng = shAng + degToRad(116 + p.farFinAngle)
+  const farFinVec = fwd(farFinAng, 24.5)
+  const farFinTip: Vec2 = {
+    x: farFinBase.x + farFinVec.x,
+    y: farFinBase.y + farFinVec.y,
+  }
 
   return {
-    rostrum,
+    rostrumTip,
+    jawTip,
     head,
     headAngleDeg: (headAng * 180) / Math.PI,
+    eyePos,
+    blowhole,
     shoulder,
     mid,
     dorsal,
     peduncle,
     tailBase,
-    flukeTip,
+    flukeAngleRad,
     nearFinBase,
     nearFinTip,
     farFinBase,
     farFinTip,
-    blowhole,
   }
 }

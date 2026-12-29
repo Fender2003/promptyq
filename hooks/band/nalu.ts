@@ -1,17 +1,13 @@
-// Nalu — Pure, zero-dependency articulated Humpback Whale (Megaptera novaeangliae)
-// ("Oceanic Engineer Companion") SVG 1.1 SMIL engine for Claude Desktop AbovePrompt Band.
+// Nalu v2 — Naturalist-reference Humpback Whale (Megaptera novaeangliae)
+// SVG 1.1 SMIL companion engine for Claude Desktop AbovePrompt Band.
 //
-// Design invariants (1:1 parity with Capu v2):
-// 1. Calm at rest: zero continuous looping distraction. On initial load or after a refresh
-//    transition completes (fill="freeze", repeatCount="1"), Nalu rests peacefully above or
-//    beneath the translucent waterline with only a gentle ~6.2s eye blink.
-// 2. Full 3D ocean space (720x112, transparent): sunlit breaches above the wave crest,
-//    curious spyhops, fluke-balance tail sails, deep sinusoidal glides, bubble-net sweeps,
-//    and peaceful vertical "whale logging" naps when paused.
-// 3. Exact spatial & stance continuity: every manual Refresh starts from Nalu's exact current
-//    spot and resting stance (prevSpot, stance(tick - 1)) and swims smoothly to (curSpot, stance(tick)).
-// 4. 11,172 unique non-repeating scenes (12 patrol edges x 7 maneuvers x 7 stances x 19 vignettes),
-//    strictly under Claude Desktop's 128 KiB <Svg> character ceiling (MAX_NALU_SVG_CHARS = 120_000).
+// Built from real Megaptera novaeangliae side-profile & ocean biomechanics:
+// 1. Heavy-inertia gliding motion (60 frames, 3.5-4.2s, long quartic coasting settle): ZERO abrupt stops.
+// 2. Real horizontal 3/4-perspective notched tail flukes, long scalloped white-trimmed pectoral
+//    flippers (~1/3 body length), low-set eye at mouth corner, dorsal hump + fin, and hinged lower
+//    jaw with expanding throat pleats for genuine lunge-feeding on schools of small silver fish!
+// 3. Calm at rest (fill="freeze" repeatCount="1" on manual Refresh only; only ~6.2s natural blink).
+// 4. 11,172 unique non-repeating natural ocean scenes strictly below Claude Desktop's 128 KiB limit.
 
 import {
   HEIGHT,
@@ -97,11 +93,11 @@ export function selectNaluManeuver(tick: number): NaluManeuver {
 export function selectNaluVignette(tick: number, opts?: NaluMoodOpts): NaluVignette {
   const n = NALU_VIGNETTES.length
   const t = safeNonNegTick(tick)
-  if (t < 1) return 'none_pure_ocean'
+  if (t < 1) return 'none_calm_sea'
   if (opts?.alert && t % 4 === 0) {
-    return t % 8 === 0 ? 'hotfix_biolume_flash' : 'context_kelp_clear'
+    return t % 8 === 0 ? 'hydrothermal_bubbles' : 'seaweed_drift_clear'
   }
-  return NALU_VIGNETTES[(t - 1) % n] ?? 'none_pure_ocean'
+  return NALU_VIGNETTES[(t - 1) % n] ?? 'none_calm_sea'
 }
 
 export function selectNaluScene(
@@ -132,7 +128,7 @@ export function naluAltText(spotIndex: number, isOff: boolean, tick = 0): string
   const stance = selectNaluStance(tick)
   if (isOff) {
     return isDeepNaluStance(stance)
-      ? 'Nalu drifting vertically asleep beneath the waves (paused)'
+      ? 'Nalu drifting quietly asleep beneath the waves (paused)'
       : 'Nalu logging peacefully asleep at the waterline (paused)'
   }
   const spot = NALU_SPOTS[normalizeNaluSpot(spotIndex)] ?? NALU_SPOTS[0]!
@@ -175,7 +171,7 @@ export function buildNaluRailSvg(
 
   const renderIdleSvg = (): string => {
     const idlePose = restingPoseForNaluStance(curStance, curX, safeW, restFacing)
-    const idleVignette = tick > 0 ? selectNaluVignette(tick, opts) : 'none_pure_ocean'
+    const idleVignette = tick > 0 ? selectNaluVignette(tick, opts) : 'none_calm_sea'
     const { oceanBack, waveFront } = renderOceanLayer(safeW, null, 0, celebratory)
     const { backLayer, whaleLayer, frontProps } = renderNaluScene(
       [idlePose],

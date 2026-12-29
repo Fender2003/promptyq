@@ -1,13 +1,12 @@
-// 19 creative developer/tech & pure-ocean micro-scene vignettes for Nalu the Humpback Whale.
+// 19 authentic, realistic marine-life & ocean-nature micro-scenes for Nalu v2 the Humpback Whale.
 //
-// - 5 calm resting-prop vignettes (sonar_ping_scope, docker_cargo_float, message_bottle_pr,
-//   submarine_periscope, abyssal_lantern_pearl) smoothly settle at t=1 and persist calmly at rest
-//   (zero looping motion, pixel-exact match between transition freeze and static idle!).
-// - 12 punchy action dev/ocean vignettes (bug_jelly_boop, git_stream_merge, cache_pearl_bubble,
-//   context_kelp_clear, vim_wave_wq, paper_boat_deploy, stack_bubble_rings, ping_sonar_pulse,
-//   hotfix_biolume_flash, lgtm_spout, coffee_thermos_bob, starfish_highfive) deliver a crisp
-//   visual gag during the swim and fade cleanly to opacity 0 by t=1.
-// - 2 calm pure-ocean scenes (none_pure_ocean, none_sunbeam_drift) keep Nalu grounded.
+// - 5 calm resting ocean companions (school_silver_minnows, drifting_moon_jelly, coral_sea_turtle,
+//   floating_driftwood_tern, biolume_motes_calm) smoothly settle at t=1 and remain serenely at rest.
+// - 12 lively marine & atmospheric moments (silver_fish_scatter, tall_mist_rainbow, bubble_ring_chain,
+//   seaweed_drift_clear, surface_foam_wake, flying_fish_skim, pelican_flyby, krill_shimmer_cloud,
+//   hydrothermal_bubbles, sunbeam_shimmer_rays, nautilus_drift, starfish_current_float) play smoothly
+//   during Nalu's swim and fade cleanly to opacity 0 by t=1.
+// - 2 minimalist pure-ocean scenes (none_calm_sea, none_gentle_swell).
 
 import {
   clamp,
@@ -36,8 +35,8 @@ function settleFadeIn(t: number, tIn0: number, tIn1: number): number {
 }
 
 /**
- * Gently choreographs Nalu's pectoral fin / head expression during interactive mid-swim beats
- * while NEVER modifying frame 0 or the final frame (100% spatial & stance continuity!).
+ * Subtle natural choreography enhancements for ocean vignettes while NEVER modifying
+ * frame 0 or the final frame (100% spatial & stance continuity!).
  */
 export function applyNaluVignetteChoreography(
   poses: NaluPose[],
@@ -50,23 +49,15 @@ export function applyNaluVignetteChoreography(
     const t = i / last
     const p = poses[i]!
 
-    if (vignette === 'starfish_highfive' && t >= 0.42 && t <= 0.78) {
-      const k = Math.sin(((t - 0.42) / 0.36) * Math.PI)
-      p.nearFinAngle = lerp(p.nearFinAngle, -52, k * 0.55)
+    if (vignette === 'tall_mist_rainbow' && t >= 0.22 && t <= 0.74) {
+      p.spoutProg = Math.max(p.spoutProg, smoothstep((t - 0.22) / 0.52))
       p.expression = 'happy'
-    } else if (vignette === 'context_kelp_clear' && t >= 0.25 && t <= 0.76) {
-      const u = (t - 0.25) / 0.51
-      p.nearFinAngle += Math.sin(u * Math.PI * 3) * 14 * Math.sin(u * Math.PI)
-      p.expression = 'focused'
-    } else if (vignette === 'sonar_ping_scope' && t >= 0.68 && t <= 0.94) {
-      const k = Math.sin(((t - 0.68) / 0.26) * Math.PI)
-      p.pitch += -4 * k
+    } else if (vignette === 'silver_fish_scatter' && t >= 0.25 && t <= 0.65) {
       p.expression = 'curious'
-    } else if (vignette === 'docker_cargo_float' && t >= 0.68 && t <= 0.94) {
-      p.expression = 'happy'
-    } else if (vignette === 'lgtm_spout' && t >= 0.24 && t <= 0.80) {
-      p.spoutProg = Math.max(p.spoutProg, smoothstep((t - 0.24) / 0.56))
-      p.expression = 'happy'
+    } else if (vignette === 'seaweed_drift_clear' && t >= 0.22 && t <= 0.70) {
+      const u = (t - 0.22) / 0.48
+      p.nearFinAngle += Math.sin(u * Math.PI * 2) * 8 * Math.sin(u * Math.PI)
+      p.expression = 'focused'
     }
   }
 }
@@ -80,78 +71,96 @@ function naluRestPropAnchor(
 ): Vec2 {
   const rig = computeNaluRig(pose)
   switch (vignette) {
-    case 'docker_cargo_float': {
-      // Miniature container barge floating right on the waterline slightly ahead of Nalu!
-      const bx = clamp(xAt + dir * 32, 36, width - 36)
-      return { x: bx, y: waveBaseY(bx, width) - 1.5 }
+    case 'school_silver_minnows': {
+      const fx = clamp(xAt + dir * 68, 42, width - 42)
+      const fy = clamp(waveBaseY(fx, width) + 26, 60, 96)
+      return { x: fx, y: fy }
     }
-    case 'message_bottle_pr': {
-      const bx = clamp(xAt + dir * 29, 34, width - 34)
-      return { x: bx, y: waveBaseY(bx, width) - 0.6 }
+    case 'drifting_moon_jelly': {
+      const jx = clamp(xAt - dir * 66, 36, width - 36)
+      const jy = clamp(waveBaseY(jx, width) + 24, 58, 92)
+      return { x: jx, y: jy }
     }
-    case 'submarine_periscope': {
-      const bx = clamp(xAt - dir * 30, 32, width - 32)
-      return { x: bx, y: waveBaseY(bx, width) + 1.0 }
+    case 'coral_sea_turtle': {
+      const tx = clamp(xAt + dir * 74, 42, width - 42)
+      const ty = clamp(waveBaseY(tx, width) + 20, 56, 88)
+      return { x: tx, y: ty }
     }
-    case 'sonar_ping_scope': {
-      const sx = clamp(rig.rostrum.x + dir * 13, 28, width - 28)
-      const sy = clamp(rig.rostrum.y - 4, 18, 96)
-      return { x: sx, y: sy }
+    case 'floating_driftwood_tern': {
+      const dx = clamp(xAt + dir * 62, 42, width - 42)
+      return { x: dx, y: waveBaseY(dx, width) - 0.8 }
     }
-    case 'abyssal_lantern_pearl': {
-      const lx = clamp(rig.head.x + dir * 14, 26, width - 26)
-      const ly = clamp(rig.head.y - 10, 16, 94)
-      return { x: lx, y: ly }
+    case 'biolume_motes_calm': {
+      const bx = clamp(rig.rostrumTip.x + dir * 18, 34, width - 34)
+      const by = clamp(rig.rostrumTip.y + 4, 54, 96)
+      return { x: bx, y: by }
     }
     default:
-      return { x: xAt, y: waveBaseY(xAt, width) }
+      return { x: xAt, y: waveBaseY(xAt, width) + 20 }
   }
+}
+
+function tinyFishSvg(x: number, y: number, s: number, dir: 1 | -1, fill = '#cbd5e1'): string {
+  const f = dir === -1 ? ` translate(${f1(x)},${f1(y)}) scale(-${f1(s)},${f1(s)})` : ` translate(${f1(x)},${f1(y)}) scale(${f1(s)})`
+  return (
+    `<g transform="${f.trim()}">` +
+    `<path d="M 4.5 0 C 2.2 -2.1 -1.8 -2.0 -4.2 0 C -1.8 2.0 2.2 2.1 4.5 0 Z" fill="${fill}" stroke="#64748b" stroke-width="0.35"/>` +
+    `<polygon points="-3.8,0 -6.4,-1.9 -5.8,0 -6.4,1.9" fill="${fill}" opacity="0.88"/>` +
+    `<circle cx="2.5" cy="-0.4" r="0.5" fill="#0f172a"/>` +
+    `</g>`
+  )
 }
 
 function naluRestPropMarkup(vignette: NaluVignette, dir: 1 | -1): string {
   const flip = dir === -1 ? ' transform="scale(-1,1)"' : ''
   switch (vignette) {
-    case 'docker_cargo_float':
-      // Classic whale + stacked containers dev gag!
+    case 'school_silver_minnows':
+      return (
+        tinyFishSvg(-8, -5, 0.92, dir, '#e2e8f0') +
+        tinyFishSvg(3, -8, 0.82, dir, '#cbd5e1') +
+        tinyFishSvg(-1, 1, 0.98, dir, '#f1f5f9') +
+        tinyFishSvg(10, -2, 0.78, dir, '#cbd5e1') +
+        tinyFishSvg(-9, 6, 0.84, dir, '#94a3b8')
+      )
+    case 'drifting_moon_jelly':
+      return (
+        `<g opacity="0.84">` +
+        `<path d="M -7 0 C -7 -6.8 7 -6.8 7 0 C 4 1.5 -4 1.5 -7 0 Z" fill="#bae6fd" fill-opacity="0.34" stroke="#7dd3fc" stroke-width="0.8"/>` +
+        `<ellipse cx="0" cy="-2.2" rx="3.4" ry="1.6" fill="#e0f2fe" opacity="0.45"/>` +
+        `<path d="M -3.5 1 Q -5 6 -3 11 M -1 1.2 Q 0.5 7 -1 12.5 M 1.5 1.2 Q 3 6.5 1.5 11.5 M 4 1 Q 5.5 5.5 4 9.5" fill="none" stroke="#93c5fd" stroke-width="0.7" stroke-linecap="round" opacity="0.65"/>` +
+        `</g>`
+      )
+    case 'coral_sea_turtle':
+      return (
+        `<g${flip} opacity="0.88">` +
+        `<ellipse cx="0" cy="0" rx="7.2" ry="4.4" fill="#3d6b57" stroke="#224234" stroke-width="0.65"/>` +
+        `<path d="M -3.5 -2.6 L 0 -3.2 L 3.5 -2.2 M -4.2 0.2 L 4.2 0.2" fill="none" stroke="#6aa387" stroke-width="0.55" opacity="0.6"/>` +
+        `<ellipse cx="8.6" cy="-0.4" rx="2.6" ry="1.8" fill="#52876e" stroke="#224234" stroke-width="0.5"/>` +
+        `<circle cx="9.6" cy="-0.8" r="0.55" fill="#0f172a"/>` +
+        `<path d="M 2.8 2.8 Q 6.5 7.2 1.2 7.5 Q -0.5 5.2 0.2 3.2 Z" fill="#52876e" stroke="#224234" stroke-width="0.5"/>` +
+        `<path d="M -6.2 1.8 Q -10.0 3.8 -8.5 5.0 Q -6.0 4.0 -5.2 2.4 Z" fill="#46755f"/>` +
+        `</g>`
+      )
+    case 'floating_driftwood_tern':
       return (
         `<g${flip}>` +
-        `<path d="M -11 0 L 11 0 L 8.5 3.6 L -8.5 3.6 Z" fill="#475569" stroke="#94a3b8" stroke-width="0.55"/>` +
-        `<rect x="-8.2" y="-4.4" width="5.2" height="4.2" rx="0.6" fill="#38bdf8" stroke="#0c4a6e" stroke-width="0.5"/>` +
-        `<rect x="-2.4" y="-4.4" width="5.2" height="4.2" rx="0.6" fill="#d97757" stroke="#7c2d12" stroke-width="0.5"/>` +
-        `<rect x="3.4" y="-4.4" width="5.2" height="4.2" rx="0.6" fill="#56a882" stroke="#14532d" stroke-width="0.5"/>` +
-        `<rect x="-5.2" y="-8.6" width="5.2" height="4.0" rx="0.6" fill="#fbbf24" stroke="#78350f" stroke-width="0.5"/>` +
-        `<rect x="0.6" y="-8.6" width="5.2" height="4.0" rx="0.6" fill="#38bdf8" stroke="#0c4a6e" stroke-width="0.5"/>` +
+        `<path d="M -12 0.6 Q -3 -1.2 12 0.8 Q 6 3.2 -9 2.8 Z" fill="#7c5c43" stroke="#4a3423" stroke-width="0.55"/>` +
+        // Tiny peaceful white coastal tern perched on the sunlit driftwood
+        `<ellipse cx="1.0" cy="-3.4" rx="4.2" ry="2.4" fill="#f8fafc" stroke="#94a3b8" stroke-width="0.45"/>` +
+        `<circle cx="4.8" cy="-5.6" r="1.9" fill="#f8fafc" stroke="#94a3b8" stroke-width="0.4"/>` +
+        `<path d="M 3.2 -6.8 Q 5.0 -7.8 6.4 -6.4 Z" fill="#1e293b"/>` +
+        `<polygon points="6.6,-5.8 9.2,-5.3 6.6,-4.9" fill="#f59e0b"/>` +
+        `<path d="M -3.0 -3.2 L -7.4 -2.2 L -2.6 -1.8 Z" fill="#cbd5e1"/>` +
+        `<line x1="0.8" y1="-1.2" x2="0.8" y2="0.4" stroke="#64748b" stroke-width="0.65"/>` +
         `</g>`
       )
-    case 'message_bottle_pr':
+    case 'biolume_motes_calm':
       return (
-        `<g transform="rotate(${dir * -18})">` +
-        `<rect x="-5.6" y="-2.8" width="9.8" height="5.6" rx="2.4" fill="#bae6fd" fill-opacity="0.38" stroke="#7dd3fc" stroke-width="0.8"/>` +
-        `<rect x="4.0" y="-1.4" width="3.0" height="2.8" rx="0.6" fill="#bae6fd" fill-opacity="0.45" stroke="#7dd3fc" stroke-width="0.65"/>` +
-        `<rect x="6.5" y="-1.6" width="2.1" height="3.2" rx="0.5" fill="#b47a3c"/>` +
-        `<rect x="-3.4" y="-1.1" width="5.8" height="2.2" rx="0.7" fill="#fef3c7" stroke="#4ade80" stroke-width="0.55"/>` +
+        `<g opacity="0.72">` +
+        `<circle cx="-8" cy="-4" r="1.4" fill="#bae6fd"/><circle cx="-8" cy="-4" r="3.4" fill="#38bdf8" opacity="0.22"/>` +
+        `<circle cx="4" cy="3" r="1.1" fill="#e0f2fe"/><circle cx="4" cy="3" r="2.8" fill="#7dd3fc" opacity="0.2"/>` +
+        `<circle cx="11" cy="-6" r="1.2" fill="#bae6fd"/><circle cx="-2" cy="8" r="0.9" fill="#e0f2fe"/>` +
         `</g>`
-      )
-    case 'submarine_periscope':
-      return (
-        `<g${flip}>` +
-        `<path d="M 0 5 L 0 -9.5 Q 0 -12.5 3.5 -12.5 L 6.8 -12.5" fill="none" stroke="#d49b54" stroke-width="2.4" stroke-linecap="round"/>` +
-        `<ellipse cx="7.4" cy="-12.5" rx="1.6" ry="2.2" fill="#38bdf8" stroke="#f5d08a" stroke-width="0.6"/>` +
-        `<ellipse cx="0" cy="0.4" rx="5.2" ry="1.3" fill="none" stroke="#93c5fd" stroke-width="0.7" opacity="0.6"/>` +
-        `</g>`
-      )
-    case 'sonar_ping_scope':
-      return (
-        `<circle cx="0" cy="0" r="6.0" fill="#0f172a" fill-opacity="0.82" stroke="#d49b54" stroke-width="1.2"/>` +
-        `<circle cx="0" cy="0" r="3.4" fill="none" stroke="#38bdf8" stroke-width="0.6" opacity="0.65"/>` +
-        `<line x1="0" y1="0" x2="${dir * 4.0}" y2="-2.4" stroke="#4ade80" stroke-width="1.0" stroke-linecap="round"/>` +
-        `<circle cx="${dir * 2.2}" cy="-1.6" r="1.0" fill="#86efac"/>`
-      )
-    case 'abyssal_lantern_pearl':
-      return (
-        `<circle cx="0" cy="0" r="6.4" fill="#38bdf8" opacity="0.16"/>` +
-        `<circle cx="0" cy="0" r="3.6" fill="#e0f2fe" stroke="#7dd3fc" stroke-width="0.85"/>` +
-        `<circle cx="-1.1" cy="-1.1" r="1.2" fill="#ffffff" opacity="0.9"/>`
       )
     default:
       return ''
@@ -191,365 +200,291 @@ export function renderNaluVignetteProps(
     posList: readonly string[],
     opList: readonly string[],
     inner: string,
-    scaleList?: readonly string[],
-  ): string => {
-    const sc = scaleList
-      ? `<g><animateTransform attributeName="transform" type="scale" values="${scaleList.join(';')}" dur="${dur}" fill="freeze" repeatCount="1"/>${inner}</g>`
-      : inner
-    return (
-      `<g opacity="${opList[0]}">` +
-      `<animate attributeName="opacity" values="${opList.join(';')}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
-      `<g transform="translate(${posList[0]})">` +
-      `<animateTransform attributeName="transform" type="translate" values="${posList.join(';')}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
-      sc +
-      `</g></g>`
-    )
-  }
+  ): string =>
+    `<g opacity="${opList[0]}">` +
+    `<animate attributeName="opacity" values="${opList.join(';')}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
+    `<g transform="translate(${posList[0]})">` +
+    `<animateTransform attributeName="transform" type="translate" values="${posList.join(';')}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
+    inner +
+    `</g></g>`
 
   switch (vignette) {
-    case 'none_pure_ocean':
+    case 'none_calm_sea':
+    case 'none_gentle_swell':
       return { backProps, frontProps }
 
-    case 'none_sunbeam_drift': {
-      const p1: string[] = []
-      const p2: string[] = []
-      const ops: string[] = []
-      for (let i = 0; i < n; i++) {
-        const t = i / last
-        p1.push(`${f1(lerp(xMid - 24, xMid + 18, t))},${f1(lerp(94, 52, t))}`)
-        p2.push(`${f1(lerp(xMid + 22, xMid - 12, t))},${f1(lerp(88, 50, t))}`)
-        ops.push(f1(windowFade(t, 0.08, 0.22, 0.78, 0.96) * 0.6))
-      }
-      backProps += animGroup(p1, ops, `<circle cx="0" cy="0" r="2.2" fill="none" stroke="#bae6fd" stroke-width="0.9"/>`)
-      backProps += animGroup(p2, ops, `<circle cx="0" cy="0" r="1.6" fill="#e0f2fe" opacity="0.7"/>`)
-      return { backProps, frontProps }
-    }
-
-    // --- 5 CALM RESTING-PROP VIGNETTES ---
-    case 'docker_cargo_float':
-    case 'message_bottle_pr':
-    case 'submarine_periscope':
-    case 'sonar_ping_scope':
-    case 'abyssal_lantern_pearl': {
+    // --- 5 CALM RESTING OCEAN COMPANIONS ---
+    case 'school_silver_minnows':
+    case 'drifting_moon_jelly':
+    case 'coral_sea_turtle':
+    case 'floating_driftwood_tern':
+    case 'biolume_motes_calm': {
       const pos: string[] = []
       const ops: string[] = []
       for (let i = 0; i < n; i++) {
         const t = i / last
         const pt = naluRestPropAnchor(vignette, poses[i]!, xTo, width, dir)
         pos.push(`${f1(pt.x)},${f1(pt.y)}`)
-        ops.push(f1(settleFadeIn(t, 0.58, 0.78)))
+        ops.push(f1(settleFadeIn(t, 0.54, 0.78)))
       }
-      frontProps += animGroup(pos, ops, naluRestPropMarkup(vignette, dir))
+      const markup = naluRestPropMarkup(vignette, dir)
+      if (vignette === 'floating_driftwood_tern') {
+        frontProps += animGroup(pos, ops, markup)
+      } else {
+        backProps += animGroup(pos, ops, markup)
+      }
       return { backProps, frontProps }
     }
 
-    // --- 12 CRISP DEV/OCEAN ACTION VIGNETTES ---
-    case 'paper_boat_deploy': {
-      const pos: string[] = []
+    // --- 12 LIVELY REALISTIC OCEAN MOMENTS ---
+    case 'silver_fish_scatter': {
+      // Two lively mini clusters of darting silver fish curving gracefully ahead of Nalu!
+      const p1: string[] = []
+      const p2: string[] = []
       const ops: string[] = []
       for (let i = 0; i < n; i++) {
         const t = i / last
-        const u = clamp((t - 0.08) / 0.82, 0, 1)
-        const bx = clamp(lerp(xFrom + dir * 14, xTo + dir * 48, easeOutCubic(u)), 22, width - 22)
-        const by = waveBaseY(bx, width) - 1.4 - Math.sin(u * Math.PI * 3) * 1.6
-        pos.push(`${f1(bx)},${f1(by)}`)
-        ops.push(f1(windowFade(t, 0.08, 0.18, 0.78, 0.94)))
+        const u = easeOutCubic(clamp(t / 0.88, 0, 1))
+        const fx1 = clamp(lerp(xMid + dir * 24, xTo + dir * 72, u), 24, width - 24)
+        const fy1 = clamp(waveBaseY(fx1, width) + 22 - Math.sin(u * Math.PI) * 10, 52, 98)
+        const fx2 = clamp(lerp(xMid + dir * 34, xTo + dir * 82, u), 24, width - 24)
+        const fy2 = clamp(waveBaseY(fx2, width) + 32 + Math.sin(u * Math.PI * 1.4) * 6, 56, 102)
+        p1.push(`${f1(fx1)},${f1(fy1)}`)
+        p2.push(`${f1(fx2)},${f1(fy2)}`)
+        ops.push(f1(windowFade(t, 0.06, 0.16, 0.72, 0.90)))
       }
-      const bFlip = dir === -1 ? ' transform="scale(-1,1)"' : ''
       frontProps += animGroup(
-        pos,
+        p1,
         ops,
-        `<g${bFlip}>` +
-          `<polygon points="-9,0 9,0 6,3.5 -6,3.5" fill="#e2e8f0" stroke="#64748b" stroke-width="0.6"/>` +
-          `<polygon points="-4,0 0,-8.5 5,0" fill="#f8fafc" stroke="#94a3b8" stroke-width="0.55"/>` +
-          `<line x1="-11" y1="2.2" x2="-19" y2="2.8" stroke="#93c5fd" stroke-width="0.9" stroke-dasharray="2 2" opacity="0.7"/>` +
-          `</g>`,
+        tinyFishSvg(-6, -3, 0.92, dir, '#e2e8f0') +
+          tinyFishSvg(4, 1, 0.84, dir, '#f1f5f9') +
+          tinyFishSvg(-2, 5, 0.78, dir, '#cbd5e1'),
+      )
+      backProps += animGroup(
+        p2,
+        ops,
+        tinyFishSvg(-4, -2, 0.8, dir, '#cbd5e1') + tinyFishSvg(5, 3, 0.75, dir, '#94a3b8'),
       )
       return { backProps, frontProps }
     }
 
-    case 'bug_jelly_boop': {
-      const bxTarget = lerp(xFrom, xTo, 0.6)
-      const bugPos: string[] = []
-      const bugOps: string[] = []
-      const okPos: string[] = []
-      const okOps: string[] = []
-      for (let i = 0; i < n; i++) {
-        const t = i / last
-        const bx = lerp(bxTarget - dir * 12, bxTarget + dir * 14, clamp(t / 0.6, 0, 1))
-        const by = waveBaseY(bx, width) + 20 + Math.sin(t * Math.PI * 5) * 4
-        bugPos.push(`${f1(bx)},${f1(by)}`)
-        bugOps.push(f1(windowFade(t, 0.04, 0.12, 0.54, 0.62)))
-        const okY = by - 6 - clamp((t - 0.56) / 0.36, 0, 1) * 18
-        okPos.push(`${f1(bxTarget + dir * 14)},${f1(okY)}`)
-        okOps.push(f1(windowFade(t, 0.56, 0.64, 0.84, 0.96)))
-      }
-      frontProps += animGroup(
-        bugPos,
-        bugOps,
-        `<path d="M -4.8 0 A 4.8 4.4 0 0 1 4.8 0 Z" fill="#22c55e" fill-opacity="0.78" stroke="#86efac" stroke-width="0.75"/>` +
-          `<path d="M -2.6 0 L -3.2 4.8 M 0 0 L 0 5.4 M 2.6 0 L 3.2 4.8" stroke="#4ade80" stroke-width="0.8" stroke-linecap="round"/>`,
-      )
-      frontProps += animGroup(
-        okPos,
-        okOps,
-        `<circle cx="0" cy="0" r="4.8" fill="#16a34a" fill-opacity="0.26" stroke="#4ade80" stroke-width="0.85"/>` +
-          `<path d="M -2.2 0.2 L -0.4 1.9 L 2.5 -1.7" fill="none" stroke="#86efac" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>`,
-      )
-      return { backProps, frontProps }
-    }
-
-    case 'git_stream_merge': {
-      const gx = xMid
-      const gy = waveBaseY(gx, width) - 10
-      const pos: string[] = []
-      const conflictOps: string[] = []
-      const mergedOps: string[] = []
-      for (let i = 0; i < n; i++) {
-        const t = i / last
-        pos.push(`${f1(gx)},${f1(gy)}`)
-        conflictOps.push(f1(windowFade(t, 0.06, 0.16, 0.48, 0.56)))
-        mergedOps.push(f1(windowFade(t, 0.52, 0.60, 0.86, 0.96)))
-      }
-      frontProps += animGroup(
-        pos,
-        conflictOps,
-        `<path d="M -14 0 C -5 0, -2 -10, 10 -10 M -14 0 C -2 0, 2 -3, 14 0" fill="none" stroke="#f59e0b" stroke-width="2.0" stroke-linecap="round"/>` +
-          `<circle cx="-13" cy="0" r="2.4" fill="#fbbf24"/>` +
-          `<circle cx="10" cy="-10" r="2.8" fill="#ef4444" stroke="#fef2f2" stroke-width="0.7"/>` +
-          `<circle cx="14" cy="0" r="2.4" fill="#fbbf24"/>`,
-      )
-      frontProps += animGroup(
-        pos,
-        mergedOps,
-        `<path d="M -14 0 L 14 0" fill="none" stroke="#4ade80" stroke-width="2.3" stroke-linecap="round"/>` +
-          `<circle cx="-12" cy="0" r="2.4" fill="#4ade80"/>` +
-          `<circle cx="0" cy="0" r="3.5" fill="#16a34a" stroke="#bbf7d0" stroke-width="1.0"/>` +
-          `<circle cx="12" cy="0" r="2.4" fill="#4ade80"/>`,
-      )
-      return { backProps, frontProps }
-    }
-
-    case 'cache_pearl_bubble': {
+    case 'tall_mist_rainbow': {
       const pos: string[] = []
       const ops: string[] = []
-      const scales: string[] = []
       for (let i = 0; i < n; i++) {
         const t = i / last
         const rig = computeNaluRig(poses[i]!)
-        if (t < 0.52) {
-          const cx = lerp(xMid + dir * 20, xMid, easeInOutSine(t / 0.52))
-          const cy = lerp(94, 58, t / 0.52)
-          pos.push(`${f1(cx)},${f1(cy)}`)
-          scales.push('1 1')
-        } else {
-          const u = (t - 0.52) / 0.48
-          pos.push(`${f1(rig.nearFinTip.x)},${f1(rig.nearFinTip.y)}`)
-          const s = clamp(1 - u * 0.65, 0.3, 1)
-          scales.push(`${f1(s)} ${f1(s)}`)
-        }
-        ops.push(f1(windowFade(t, 0.06, 0.16, 0.78, 0.92)))
+        pos.push(`${f1(clamp(rig.blowhole.x, 30, width - 30))},${f1(clamp(rig.blowhole.y - 16, 14, 42))}`)
+        ops.push(f1(windowFade(t, 0.24, 0.36, 0.68, 0.84) * 0.62))
       }
       frontProps += animGroup(
         pos,
         ops,
-        `<circle cx="0" cy="0" r="5.2" fill="#38bdf8" fill-opacity="0.28" stroke="#bae6fd" stroke-width="0.9"/>` +
-          `<polygon points="0,-3.2 2.4,0 0,3.2 -2.4,0" fill="#e0f2fe"/>`,
-        scales,
+        `<path d="M -11 5 A 11 9 0 0 1 11 5" fill="none" stroke="#f87171" stroke-width="1.1" opacity="0.7"/>` +
+          `<path d="M -9.8 5 A 9.8 8 0 0 1 9.8 5" fill="none" stroke="#fbbf24" stroke-width="1.1" opacity="0.7"/>` +
+          `<path d="M -8.6 5 A 8.6 7 0 0 1 8.6 5" fill="none" stroke="#4ade80" stroke-width="1.1" opacity="0.7"/>` +
+          `<path d="M -7.4 5 A 7.4 6 0 0 1 7.4 5" fill="none" stroke="#38bdf8" stroke-width="1.1" opacity="0.7"/>`,
       )
       return { backProps, frontProps }
     }
 
-    case 'context_kelp_clear': {
+    case 'bubble_ring_chain': {
+      const p1: string[] = []
+      const p2: string[] = []
+      const ops: string[] = []
+      for (let i = 0; i < n; i++) {
+        const t = i / last
+        const rig = computeNaluRig(poses[i]!)
+        p1.push(`${f1(lerp(rig.blowhole.x, xMid + dir * 10, t) + Math.sin(t * Math.PI * 3) * 4)},${f1(lerp(86, 48, t))}`)
+        p2.push(`${f1(lerp(rig.mid.x, xMid - dir * 14, t) - Math.sin(t * Math.PI * 2.5) * 4)},${f1(lerp(92, 50, t))}`)
+        ops.push(f1(windowFade(t, 0.08, 0.20, 0.74, 0.90) * 0.78))
+      }
+      frontProps += animGroup(p1, ops, `<ellipse cx="0" cy="0" rx="4.6" ry="2.2" fill="none" stroke="#bae6fd" stroke-width="1.05"/><circle cx="6" cy="-5" r="1.4" fill="none" stroke="#e0f2fe" stroke-width="0.8"/>`)
+      backProps += animGroup(p2, ops, `<ellipse cx="0" cy="0" rx="3.4" ry="1.6" fill="none" stroke="#7dd3fc" stroke-width="0.9"/><circle cx="-5" cy="-4" r="1.2" fill="none" stroke="#bae6fd" stroke-width="0.75"/>`)
+      return { backProps, frontProps }
+    }
+
+    case 'seaweed_drift_clear': {
       const k1: string[] = []
       const k2: string[] = []
       const ops: string[] = []
       for (let i = 0; i < n; i++) {
         const t = i / last
-        const u = clamp((t - 0.32) / 0.56, 0, 1)
-        const d1x = lerp(xMid - dir * 6, xMid + dir * 50, easeOutCubic(u))
-        const d1y = waveBaseY(d1x, width) + 18 + u * 24
-        const d2x = lerp(xMid + dir * 10, xMid + dir * 64, easeOutCubic(u))
-        const d2y = waveBaseY(d2x, width) + 28 + u * 18
+        const u = easeOutCubic(clamp((t - 0.18) / 0.66, 0, 1))
+        const d1x = clamp(lerp(xMid - dir * 6, xMid + dir * 56, u), 24, width - 24)
+        const d1y = waveBaseY(d1x, width) + 20 + u * 24
+        const d2x = clamp(lerp(xMid + dir * 8, xMid + dir * 68, u), 24, width - 24)
+        const d2y = waveBaseY(d2x, width) + 30 + u * 16
         k1.push(`${f1(d1x)},${f1(d1y)}`)
         k2.push(`${f1(d2x)},${f1(d2y)}`)
-        ops.push(f1(windowFade(t, 0.06, 0.16, 0.74, 0.90) * 0.75))
+        ops.push(f1(windowFade(t, 0.06, 0.16, 0.70, 0.88) * 0.72))
       }
-      frontProps += animGroup(
-        k1,
-        ops,
-        `<path d="M -4 4 Q 0 0 4 -4 M -2 -3 Q 2 1 5 4" fill="none" stroke="#94a3b8" stroke-width="1.5" stroke-linecap="round"/>`,
-      )
-      frontProps += animGroup(
-        k2,
-        ops,
-        `<circle cx="0" cy="0" r="2.1" fill="#94a3b8"/><circle cx="4" cy="-2" r="1.4" fill="#cbd5e1"/>`,
-      )
+      frontProps += animGroup(k1, ops, `<path d="M -5 4 Q 0 0 5 -4 M -2 -3 Q 2 1 5 4" fill="none" stroke="#4d8b74" stroke-width="1.4" stroke-linecap="round"/>`)
+      backProps += animGroup(k2, ops, `<path d="M -4 3 Q 1 -1 4 -4" fill="none" stroke="#6aa387" stroke-width="1.2" stroke-linecap="round"/>`)
       return { backProps, frontProps }
     }
 
-    case 'vim_wave_wq': {
-      const vx = clamp(xMid + dir * 8, 44, width - 44)
-      const vy = clamp(waveBaseY(vx, width) - 16, 16, 36)
-      const pos: string[] = []
-      const boxOps: string[] = []
-      const okOps: string[] = []
-      for (let i = 0; i < n; i++) {
-        const t = i / last
-        const lift = t > 0.64 ? (t - 0.64) * 16 : 0
-        pos.push(`${f1(vx)},${f1(vy - lift)}`)
-        boxOps.push(f1(windowFade(t, 0.12, 0.22, 0.66, 0.76)))
-        okOps.push(f1(windowFade(t, 0.64, 0.72, 0.88, 0.96)))
-      }
-      frontProps += animGroup(
-        pos,
-        boxOps,
-        `<rect x="-13" y="-6.5" width="26" height="13" rx="2.5" fill="#0f172a" stroke="#475569" stroke-width="0.8"/>` +
-          `<text x="0" y="2.5" text-anchor="middle" fill="#4ade80" font-family="ui-monospace,monospace" font-size="7.2" font-weight="700">:wq</text>`,
-      )
-      frontProps += animGroup(
-        pos,
-        okOps,
-        `<circle cx="0" cy="0" r="4.6" fill="#15803d" stroke="#86efac" stroke-width="0.8"/>` +
-          `<path d="M -2.0 0.2 L -0.4 1.7 L 2.2 -1.6" fill="none" stroke="#f0fdf4" stroke-width="1.25" stroke-linecap="round"/>`,
-      )
-      return { backProps, frontProps }
-    }
-
-    case 'lgtm_spout': {
-      const lx = clamp(xMid, 44, width - 44)
-      const ly = clamp(waveBaseY(lx, width) - 20, 14, 34)
+    case 'surface_foam_wake': {
       const pos: string[] = []
       const ops: string[] = []
       for (let i = 0; i < n; i++) {
         const t = i / last
-        const floatY = ly - smoothstep(clamp((t - 0.35) / 0.55, 0, 1)) * 6
-        pos.push(`${f1(lx)},${f1(floatY)}`)
-        ops.push(f1(windowFade(t, 0.22, 0.34, 0.82, 0.95)))
+        const rig = computeNaluRig(poses[i]!)
+        const wx = clamp(rig.tailBase.x, 24, width - 24)
+        pos.push(`${f1(wx)},${f1(waveBaseY(wx, width) + 1.2)}`)
+        ops.push(f1(windowFade(t, 0.10, 0.22, 0.74, 0.90) * 0.68))
       }
       frontProps += animGroup(
         pos,
         ops,
-        `<rect x="-15" y="-6.5" width="30" height="13" rx="3" fill="#052e16" fill-opacity="0.86" stroke="#4ade80" stroke-width="0.85"/>` +
-          `<text x="0" y="2.4" text-anchor="middle" fill="#86efac" font-family="ui-monospace,monospace" font-size="6.8" font-weight="700">LGTM</text>`,
+        `<path d="M -14 0 Q -6 -2 2 0 Q 9 1.8 16 -0.4" fill="none" stroke="#e0f2fe" stroke-width="1.4" stroke-dasharray="6 4" stroke-linecap="round"/>`,
       )
       return { backProps, frontProps }
     }
 
-    case 'stack_bubble_rings': {
-      const glyphs = ['{', '&#x03BB;', '}'] as const
-      const colors = ['#38bdf8', '#c084fc', '#4ade80'] as const
-      for (let g = 0; g < 3; g++) {
-        const pos: string[] = []
-        const ops: string[] = []
-        for (let i = 0; i < n; i++) {
-          const t = i / last
-          const rig = computeNaluRig(poses[i]!)
-          const ang = t * Math.PI * 2.8 + (g * Math.PI * 2) / 3
-          const gx = clamp(rig.head.x + Math.cos(ang) * 14, 14, width - 14)
-          const gy = clamp(rig.head.y - 14 - t * 14 + Math.sin(ang) * 6, 10, 100)
-          pos.push(`${f1(gx)},${f1(gy)}`)
-          ops.push(f1(windowFade(t, 0.16, 0.26, 0.78, 0.92)))
-        }
-        frontProps += animGroup(
-          pos,
-          ops,
-          `<circle cx="0" cy="0" r="4.6" fill="#0f172a" fill-opacity="0.78" stroke="${colors[g]}" stroke-width="0.85"/>` +
-            `<text x="0" y="2.2" text-anchor="middle" fill="${colors[g]}" font-family="ui-monospace,monospace" font-size="6.4" font-weight="700">${glyphs[g]}</text>`,
-        )
-      }
-      return { backProps, frontProps }
-    }
-
-    case 'ping_sonar_pulse': {
+    case 'flying_fish_skim': {
+      // Pair of graceful shimmering silver flying fish skimming above the wave crest!
       const pos: string[] = []
       const ops: string[] = []
-      const scales: string[] = []
       for (let i = 0; i < n; i++) {
         const t = i / last
         const u = clamp((t - 0.10) / 0.76, 0, 1)
-        const rig = computeNaluRig(poses[i]!)
-        const ox = lerp(rig.rostrum.x, rig.rostrum.x + dir * 28, easeOutCubic(u))
-        const oy = clamp(rig.rostrum.y, 16, 96)
-        pos.push(`${f1(ox)},${f1(oy)}`)
-        const sc = 0.55 + u * 1.15
-        scales.push(`${f1(sc)} ${f1(sc)}`)
-        ops.push(f1(windowFade(t, 0.10, 0.20, 0.72, 0.88)))
+        const fx = clamp(lerp(xFrom + dir * 24, xTo + dir * 74, easeOutCubic(u)), 22, width - 22)
+        const fy = waveBaseY(fx, width) - 4 - Math.sin(u * Math.PI) * 18
+        pos.push(`${f1(fx)},${f1(fy)}`)
+        ops.push(f1(windowFade(t, 0.10, 0.18, 0.74, 0.88)))
       }
+      const fFlip = dir === -1 ? ' transform="scale(-1,1)"' : ''
       frontProps += animGroup(
         pos,
         ops,
-        `<circle cx="0" cy="0" r="6.0" fill="none" stroke="#38bdf8" stroke-width="1.15" opacity="0.85"/>` +
-          `<circle cx="0" cy="0" r="3.2" fill="none" stroke="#bae6fd" stroke-width="0.8" opacity="0.75"/>`,
-        scales,
+        `<g${fFlip}>` +
+          `<path d="M 6 0 C 3 -1.8 -2 -1.6 -5 0 C -2 1.6 3 1.8 6 0 Z" fill="#e2e8f0" stroke="#64748b" stroke-width="0.4"/>` +
+          `<path d="M 1 -0.6 L -5 -6.5 L -2 0 Z" fill="#bae6fd" opacity="0.82"/>` +
+          `<path d="M -1 0.8 L -6 4.4 L -3 0.5 Z" fill="#93c5fd" opacity="0.7"/>` +
+          `<g transform="translate(-10,4) scale(0.76)">` +
+          `<path d="M 6 0 C 3 -1.8 -2 -1.6 -5 0 C -2 1.6 3 1.8 6 0 Z" fill="#cbd5e1"/>` +
+          `<path d="M 1 -0.6 L -5 -6.0 L -2 0 Z" fill="#bae6fd" opacity="0.75"/>` +
+          `</g></g>`,
       )
       return { backProps, frontProps }
     }
 
-    case 'hotfix_biolume_flash': {
-      const sx = xMid
-      const sy = waveBaseY(sx, width) + 22
+    case 'pelican_flyby': {
+      // Quiet sunlit seabird gliding gracefully high across the open sky above the waves
       const pos: string[] = []
-      const hotOps: string[] = []
+      const ops: string[] = []
+      for (let i = 0; i < n; i++) {
+        const t = i / last
+        const u = clamp((t - 0.08) / 0.80, 0, 1)
+        const bx = clamp(lerp(xTo + dir * 64, xFrom - dir * 56, easeInOutSine(u)), 24, width - 24)
+        const by = 14 + Math.sin(u * Math.PI * 2) * 3.5
+        pos.push(`${f1(bx)},${f1(by)}`)
+        ops.push(f1(windowFade(t, 0.08, 0.20, 0.76, 0.90) * 0.74))
+      }
+      backProps += animGroup(
+        pos,
+        ops,
+        `<path d="M -10 2 Q -5 -4 0 0 Q 5 -4 10 2" fill="none" stroke="#cbd5e1" stroke-width="1.45" stroke-linecap="round"/>` +
+          `<path d="M -5 5 Q -2.5 2 0 4 Q 2.5 2 5 5" fill="none" stroke="#94a3b8" stroke-width="1.0" stroke-linecap="round" opacity="0.7"/>`,
+      )
+      return { backProps, frontProps }
+    }
+
+    case 'krill_shimmer_cloud': {
+      const pos: string[] = []
+      const ops: string[] = []
+      for (let i = 0; i < n; i++) {
+        const t = i / last
+        const kx = clamp(lerp(xMid + dir * 24, xMid - dir * 8, t), 30, width - 30)
+        const ky = clamp(waveBaseY(kx, width) + 28 + Math.sin(t * Math.PI * 3) * 4, 56, 98)
+        pos.push(`${f1(kx)},${f1(ky)}`)
+        ops.push(f1(windowFade(t, 0.08, 0.20, 0.70, 0.86) * 0.72))
+      }
+      backProps += animGroup(
+        pos,
+        ops,
+        `<circle cx="-8" cy="-3" r="1.1" fill="#fda4af"/><circle cx="-2" cy="2" r="1.0" fill="#fed7aa"/>` +
+          `<circle cx="4" cy="-4" r="1.2" fill="#fb7185"/><circle cx="9" cy="1" r="0.9" fill="#fed7aa"/>` +
+          `<circle cx="-5" cy="6" r="1.0" fill="#fda4af"/><circle cx="2" cy="5" r="1.1" fill="#fb7185"/>`,
+      )
+      return { backProps, frontProps }
+    }
+
+    case 'hydrothermal_bubbles': {
+      const sx = xMid
+      const sy = waveBaseY(sx, width) + 34
+      const pos: string[] = []
+      const warmOps: string[] = []
       const coolOps: string[] = []
       for (let i = 0; i < n; i++) {
         const t = i / last
-        pos.push(`${f1(sx)},${f1(sy)}`)
-        const flicker = 0.74 + 0.26 * Math.sin(t * Math.PI * 14)
-        hotOps.push(f1(windowFade(t, 0.04, 0.14, 0.48, 0.56) * flicker))
-        coolOps.push(f1(windowFade(t, 0.54, 0.62, 0.84, 0.95)))
+        pos.push(`${f1(sx)},${f1(sy - t * 18)}`)
+        warmOps.push(f1(windowFade(t, 0.06, 0.16, 0.44, 0.54) * 0.78))
+        coolOps.push(f1(windowFade(t, 0.48, 0.58, 0.80, 0.92) * 0.76))
       }
-      frontProps += animGroup(
+      backProps += animGroup(
         pos,
-        hotOps,
-        `<circle cx="0" cy="0" r="5.2" fill="#f97316" opacity="0.35"/>` +
-          `<polygon points="0,-5.4 4.2,0 0,5.4 -4.2,0" fill="#fb923c" stroke="#fde047" stroke-width="0.75"/>`,
+        warmOps,
+        `<circle cx="-3" cy="2" r="2.2" fill="none" stroke="#f59e0b" stroke-width="1.0"/><circle cx="3" cy="-3" r="1.7" fill="#fbbf24" opacity="0.65"/>`,
       )
-      frontProps += animGroup(
+      backProps += animGroup(
         pos,
         coolOps,
-        `<circle cx="0" cy="0" r="4.6" fill="#4ade80" opacity="0.32"/>` +
-          `<circle cx="0" cy="0" r="2.1" fill="#bbf7d0"/>`,
+        `<circle cx="-3" cy="2" r="2.2" fill="none" stroke="#7dd3fc" stroke-width="1.0"/><circle cx="3" cy="-3" r="1.7" fill="#bae6fd" opacity="0.72"/>`,
       )
       return { backProps, frontProps }
     }
 
-    case 'coffee_thermos_bob': {
+    case 'sunbeam_shimmer_rays': {
       const pos: string[] = []
       const ops: string[] = []
       for (let i = 0; i < n; i++) {
         const t = i / last
-        const u = clamp((t - 0.12) / 0.72, 0, 1)
-        const bx = lerp(xFrom + dir * 12, xTo + dir * 12, u)
-        const by = waveBaseY(bx, width) - 2.6 - Math.sin(u * Math.PI * 3) * 2.4
-        pos.push(`${f1(bx)},${f1(by)}`)
-        ops.push(f1(windowFade(t, 0.10, 0.20, 0.78, 0.90)))
+        pos.push(`${f1(lerp(xMid - 18, xMid + 18, t))},46`)
+        ops.push(f1(windowFade(t, 0.08, 0.24, 0.74, 0.92) * 0.16))
       }
-      frontProps += animGroup(
+      backProps += animGroup(
         pos,
         ops,
-        `<rect x="-3.0" y="-5.2" width="6.0" height="8.6" rx="1.4" fill="#cbd5e1" stroke="#475569" stroke-width="0.7"/>` +
-          `<rect x="-2.6" y="-7.0" width="5.2" height="2.2" rx="0.8" fill="#d97757"/>` +
-          `<rect x="-2.2" y="-1.4" width="4.4" height="2.2" rx="0.4" fill="#334155"/>`,
+        `<polygon points="-14,0 10,0 28,66 -6,66" fill="#fef08a"/><polygon points="18,0 30,0 44,66 26,66" fill="#bae6fd"/>`,
       )
       return { backProps, frontProps }
     }
 
-    case 'starfish_highfive': {
+    case 'nautilus_drift': {
       const pos: string[] = []
       const ops: string[] = []
       for (let i = 0; i < n; i++) {
         const t = i / last
-        const rig = computeNaluRig(poses[i]!)
-        const sx = lerp(xMid + dir * 14, rig.nearFinTip.x + dir * 2, smoothstep(clamp(t / 0.6, 0, 1)))
-        const sy = lerp(96, clamp(rig.nearFinTip.y + 3, 24, 96), smoothstep(clamp(t / 0.6, 0, 1)))
+        const nx = clamp(lerp(xMid - dir * 18, xMid + dir * 24, t), 28, width - 28)
+        const ny = clamp(82 + Math.sin(t * Math.PI * 2) * 5, 62, 98)
+        pos.push(`${f1(nx)},${f1(ny)}`)
+        ops.push(f1(windowFade(t, 0.10, 0.22, 0.76, 0.90) * 0.82))
+      }
+      backProps += animGroup(
+        pos,
+        ops,
+        `<circle cx="0" cy="0" r="4.6" fill="#f5e6d3" stroke="#9a7254" stroke-width="0.75"/>` +
+          `<path d="M 0 -2.6 A 2.6 2.6 0 1 1 -2.2 1.2 A 1.4 1.4 0 1 1 0.4 -0.4" fill="none" stroke="#b47a4c" stroke-width="0.8" stroke-linecap="round"/>`,
+      )
+      return { backProps, frontProps }
+    }
+
+    case 'starfish_current_float': {
+      const pos: string[] = []
+      const ops: string[] = []
+      for (let i = 0; i < n; i++) {
+        const t = i / last
+        const sx = clamp(lerp(xMid + dir * 12, xMid - dir * 16, t), 28, width - 28)
+        const sy = clamp(92 - Math.sin(t * Math.PI) * 14, 66, 102)
         pos.push(`${f1(sx)},${f1(sy)}`)
-        ops.push(f1(windowFade(t, 0.12, 0.24, 0.76, 0.90)))
+        ops.push(f1(windowFade(t, 0.10, 0.22, 0.74, 0.90) * 0.85))
       }
-      frontProps += animGroup(
+      backProps += animGroup(
         pos,
         ops,
-        `<polygon points="0,-5.2 1.5,-1.6 5.2,-1.6 2.2,0.8 3.3,4.6 0,2.3 -3.3,4.6 -2.2,0.8 -5.2,-1.6 -1.5,-1.6" fill="#d97757" stroke="#fed7aa" stroke-width="0.65"/>`,
+        `<polygon points="0,-4.8 1.4,-1.5 4.8,-1.5 2.0,0.8 3.0,4.4 0,2.2 -3.0,4.4 -2.0,0.8 -4.8,-1.5 -1.4,-1.5" fill="#d97757" stroke="#fed7aa" stroke-width="0.55"/>`,
       )
       return { backProps, frontProps }
     }

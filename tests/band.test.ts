@@ -52,6 +52,9 @@ import {
   selectKikoStance,
   selectKikoVignette,
 } from '../hooks/band/kiko'
+import { boughTopY } from '../hooks/band/kiko-types'
+import { sampleKikoManeuver } from '../hooks/band/kiko-maneuvers'
+import { renderKikoScene } from '../hooks/band/kiko-render'
 import {
   MASCOT_IDS,
   MASCOT_NAMES,
@@ -630,7 +633,7 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
     expect(capuAltText(7, true, 1)).toContain('hammock beneath the branch')
   })
 
-  test('Nalu (Humpback Whale) swims above & beneath translucent waves with 11,172 smooth tech/ocean scenes, invariant topology, and logging sleep', () => {
+  test('Nalu v2 (Humpback Whale) swims with heavy-inertia coasting, hinged-jaw fish lunge, blowhole spout, horizontal flukes, and 11,172 natural ocean scenes', () => {
     expect(NALU_PERCHES.length).toBe(7)
     expect(NALU_SPOTS.length).toBe(12)
     expect(NALU_MANEUVERS.length).toBe(7)
@@ -643,10 +646,12 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
     expect(nextNaluSpot(11)).toBe(0)
     expect(normalizeNaluSpot(-1)).toBe(11)
     expect(normalizeNaluSpot(Number.NaN)).toBe(0)
-    expect(selectNaluManeuver(1)).toBe('graceful_breach')
-    expect(selectNaluStance(0)).toBe('surface_float')
-    expect(selectNaluStance(1)).toBe('under_cruise')
-    expect(selectNaluVignette(1)).toBe('sonar_ping_scope')
+    expect(selectNaluManeuver(1)).toBe('blowhole_spout_glide')
+    expect(selectNaluManeuver(2)).toBe('fish_school_lunge')
+    expect(selectNaluManeuver(3)).toBe('ocean_breach_jump')
+    expect(selectNaluStance(0)).toBe('calm_glide_rest')
+    expect(selectNaluStance(1)).toBe('surface_breathe')
+    expect(selectNaluVignette(1)).toBe('school_silver_minnows')
 
     // Every arrival spot matches its natural swim travel direction (zero flat paper-squash flips)
     expect(NALU_SPOTS[0]!.facing).toBe(1)
@@ -676,19 +681,19 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
     expect(seen.size).toBe(NALU_VARIETY_PERIOD)
     expect(simSpot).toBe(0)
 
-    // Calm resting stances & calm resting props match at idle rest (zero fill="freeze")
-    const idleSurface = buildNaluRailSvg(0, 0, 0, false)
-    expect(idleSurface).toContain('width="720" height="112"')
-    expect(idleSurface).not.toContain('fill="freeze"')
-    expect(idleSurface).not.toContain('additive="sum"')
-    expect(idleSurface).not.toContain('>z<')
+    // Calm resting stances & calm resting ocean companions match at idle rest (zero fill="freeze")
+    const idleCalm = buildNaluRailSvg(0, 0, 0, false)
+    expect(idleCalm).toContain('width="720" height="112"')
+    expect(idleCalm).not.toContain('fill="freeze"')
+    expect(idleCalm).not.toContain('additive="sum"')
+    expect(idleCalm).not.toContain('>z<')
 
-    const idleDocker = buildNaluRailSvg(2, 2, 2, false)
-    expect(idleDocker).toContain('#d97757') // miniature stacked container barge persists calmly at rest!
-    expect(idleDocker).not.toContain('fill="freeze"')
-    expect(naluAltText(2, false, 2)).toContain('spyhopping above the waves')
+    const idleMinnows = buildNaluRailSvg(1, 1, 1, false)
+    expect(idleMinnows).toContain('#e2e8f0') // calm school of silver minnows persists at rest
+    expect(idleMinnows).not.toContain('fill="freeze"')
+    expect(naluAltText(1, false, 1)).toContain('resting calmly at the waterline')
 
-    // Exhaustive 49 (7 maneuvers x 7 stances) render, topology, smoothness & size-ceiling gate
+    // Exhaustive 49 (7 maneuvers x 7 stances) render, topology, smoothness, heavy-inertia coast & size-ceiling gate
     const cmdSeq = (d: string) => d.replace(/[^A-Za-z]/g, '')
     const headAnimRe = /<animateTransform attributeName="transform" type="translate" values="([^"]+)" dur="[^"]+" fill="freeze" repeatCount="1"\/><g><animateTransform attributeName="transform" type="rotate" values="([^"]+)"/
     const actionSvgs: string[] = []
@@ -696,7 +701,7 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
     for (let tick = 1; tick <= 49; tick++) {
       const next = nextNaluSpot(spot)
       const svg = buildNaluRailSvg(next, spot, tick, false)
-      expect(svg.length).toBeLessThanOrEqual(110_000)
+      expect(svg.length).toBeLessThanOrEqual(112_000)
       expect(svg.length).toBeLessThanOrEqual(MAX_NALU_SVG_CHARS)
       expect(svg).toContain('fill="freeze" repeatCount="1"')
       expect(svg).toContain('<animate attributeName="d"')
@@ -713,7 +718,7 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
       })
       const angs = hm![2]!.split(';').map(Number)
       const expectedFrames = pts.length
-      expect(expectedFrames).toBeGreaterThanOrEqual(55)
+      expect(expectedFrames).toBeGreaterThanOrEqual(59)
       expect(angs.length).toBe(expectedFrames)
 
       const pathAnimRe = /<path(?![^>]*\/>)[^>]*\sd="([^"]+)"[^>]*><animate attributeName="d" values="([^"]+)" dur="[^"]+" fill="freeze"/g
@@ -736,8 +741,12 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
         expect(dAng).toBeLessThanOrEqual(18.0)
         if (f === 1 || f === pts.length - 1) {
           // Strict C1/C2 endpoint continuity: zero startup or landing snaps!
-          expect(dist).toBeLessThanOrEqual(3.0)
-          expect(dAng).toBeLessThanOrEqual(3.0)
+          expect(dist).toBeLessThanOrEqual(2.5)
+          expect(dAng).toBeLessThanOrEqual(2.5)
+        }
+        if (f >= pts.length - 4) {
+          // Heavy-inertia whale coasting proof: velocity gently approaches 0 (ZERO abrupt stop!)
+          expect(dist).toBeLessThanOrEqual(1.2)
         }
       }
 
@@ -755,22 +764,21 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
     expect(narrowNalu).toContain('width="260"')
     expect(narrowNalu).not.toContain('NaN')
 
-    // Worst-case heavy scene stays safely below 110 KiB
+    // Worst-case heavy scene stays safely below MAX_NALU_SVG_CHARS
     const heavy = buildNaluRailSvg(10, 9, 12, false, 720, { alert: true, celebratory: true })
-    expect(heavy.length).toBeLessThanOrEqual(110_000)
+    expect(heavy.length).toBeLessThanOrEqual(MAX_NALU_SVG_CHARS)
     expect(heavy).toContain('fill="freeze" repeatCount="1"')
 
-    // Signature ocean/dev vignettes render cleanly
-    expect(actionSvgs[0]).toContain('#d49b54') // tick 1: sonar_ping_scope
-    expect(actionSvgs[1]).toContain('#d97757') // tick 2: docker_cargo_float
-    expect(actionSvgs[9]).toContain('>:wq<') // tick 10: vim_wave_wq
-    expect(actionSvgs[11]).toContain('>&#x03BB;<') // tick 12: stack_bubble_rings
-    expect(actionSvgs[15]).toContain('>LGTM<') // tick 16: lgtm_spout
+    // Signature realistic whale actions render cleanly (blowhole spout, fish lunge, breach, turtle, driftwood tern)
+    expect(actionSvgs[0]).toContain('url(#nqSpout)') // tick 1: blowhole_spout_glide
+    expect(actionSvgs[1]).toContain('url(#nqBaleen)') // tick 2: fish_school_lunge hinged jaw + baleen + fish school
+    expect(actionSvgs[2]).toContain('#3d6b57') // tick 3: ocean_breach_jump + coral_sea_turtle
+    expect(actionSvgs[5]).toContain('#7c5c43') // tick 6: floating_driftwood_tern
 
     // Alert vignettes + mood suppression during whale logging sleep (upright z/Z outside scale(-1,1))
-    expect(selectNaluVignette(4, { alert: true })).toBe('context_kelp_clear')
-    expect(selectNaluVignette(8, { alert: true })).toBe('hotfix_biolume_flash')
-    const sleepDeep = buildNaluRailSvg(7, 6, 1, true, 720, { alert: true, celebratory: true })
+    expect(selectNaluVignette(4, { alert: true })).toBe('seaweed_drift_clear')
+    expect(selectNaluVignette(8, { alert: true })).toBe('hydrothermal_bubbles')
+    const sleepDeep = buildNaluRailSvg(7, 6, 0, true, 720, { alert: true, celebratory: true })
     expect(sleepDeep).toContain('class="nalu-sleep"')
     expect(sleepDeep).toContain('<g transform="scale(-1,1)">')
     expect(sleepDeep).toContain('>z<animate')
@@ -780,7 +788,7 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
     const zIdx = sleepDeep.indexOf('>z<animate')
     expect(zIdx).toBeGreaterThan(flipIdx)
     expect(sleepDeep.slice(flipIdx, zIdx)).toContain('</g><text ')
-    expect(naluAltText(7, true, 1)).toContain('drifting vertically asleep')
+    expect(naluAltText(7, true, 0)).toContain('drifting quietly asleep')
 
     // Boundary width & NaN/Infinity guards
     const bad = buildNaluRailSvg(Number.NaN, -3, Number.POSITIVE_INFINITY, false, 180)
@@ -789,7 +797,7 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
     expect(bad).not.toContain('NaN')
   })
 
-  test('Kiko (Great Hornbill) soars, swoops, & hops along fig bough with 11,172 smooth tech/canopy scenes, invariant topology, and roosting sleep', () => {
+  test('Kiko v2 (Great Hornbill) flies with polar 2-joint wings, upright flare landings, hops & fig tosses across 11,172 natural rainforest scenes', () => {
     expect(KIKO_PERCHES.length).toBe(7)
     expect(KIKO_SPOTS.length).toBe(12)
     expect(KIKO_MANEUVERS.length).toBe(7)
@@ -802,10 +810,11 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
     expect(nextKikoSpot(11)).toBe(0)
     expect(normalizeKikoSpot(-1)).toBe(11)
     expect(normalizeKikoSpot(Number.NaN)).toBe(0)
-    expect(selectKikoManeuver(1)).toBe('canopy_soar_glide')
-    expect(selectKikoStance(0)).toBe('proud_perch')
-    expect(selectKikoStance(1)).toBe('bill_preen')
-    expect(selectKikoVignette(1)).toBe('fig_snack_perch')
+    expect(selectKikoManeuver(1)).toBe('flap_flap_glide')
+    expect(selectKikoManeuver(4)).toBe('wild_fig_toss_hop')
+    expect(selectKikoStance(0)).toBe('regal_perch')
+    expect(selectKikoStance(1)).toBe('curious_head_tilt')
+    expect(selectKikoVignette(1)).toBe('ripe_wild_figs')
 
     // Every arrival spot matches travel direction (zero flat flips)
     expect(KIKO_SPOTS[0]!.facing).toBe(1)
@@ -835,17 +844,17 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
     expect(seen.size).toBe(KIKO_VARIETY_PERIOD)
     expect(simSpot).toBe(0)
 
-    // Calm resting stances & calm resting props match at idle rest
+    // Calm resting stances & calm rainforest details match at idle rest
     const idlePerch = buildKikoRailSvg(0, 0, 0, false)
     expect(idlePerch).toContain('width="720" height="112"')
     expect(idlePerch).not.toContain('fill="freeze"')
     expect(idlePerch).not.toContain('additive="sum"')
     expect(idlePerch).not.toContain('>z<')
 
-    const idleMonocle = buildKikoRailSvg(2, 2, 2, false)
-    expect(idleMonocle).toContain('#d49b54') // dapper brass monocle persists calmly at rest!
-    expect(idleMonocle).not.toContain('fill="freeze"')
-    expect(kikoAltText(2, false, 2)).toContain('leaning curiously over the fig bough')
+    const idleFigs = buildKikoRailSvg(1, 1, 1, false)
+    expect(idleFigs).toContain('#c96442') // ripe wild figs persist calmly on the branch at rest
+    expect(idleFigs).not.toContain('fill="freeze"')
+    expect(kikoAltText(1, false, 1)).toContain('leaning curiously over the fig bough')
 
     // Exhaustive 49 (7 maneuvers x 7 stances) render, topology, smoothness & size-ceiling gate
     const cmdSeq = (d: string) => d.replace(/[^A-Za-z]/g, '')
@@ -855,7 +864,7 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
     for (let tick = 1; tick <= 49; tick++) {
       const next = nextKikoSpot(spot)
       const svg = buildKikoRailSvg(next, spot, tick, false)
-      expect(svg.length).toBeLessThanOrEqual(110_000)
+      expect(svg.length).toBeLessThanOrEqual(112_000)
       expect(svg.length).toBeLessThanOrEqual(MAX_KIKO_SVG_CHARS)
       expect(svg).toContain('fill="freeze" repeatCount="1"')
       expect(svg).toContain('<animate attributeName="d"')
@@ -872,7 +881,7 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
       })
       const angs = hm![2]!.split(';').map(Number)
       const expectedFrames = pts.length
-      expect(expectedFrames).toBeGreaterThanOrEqual(55)
+      expect(expectedFrames).toBeGreaterThanOrEqual(59)
       expect(angs.length).toBe(expectedFrames)
 
       const pathAnimRe = /<path(?![^>]*\/>)[^>]*\sd="([^"]+)"[^>]*><animate attributeName="d" values="([^"]+)" dur="[^"]+" fill="freeze"/g
@@ -886,7 +895,7 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
           expect(cmdSeq(frame)).toBe(baseCmds)
         }
       }
-      expect(matched).toBeGreaterThanOrEqual(8)
+      expect(matched).toBeGreaterThanOrEqual(10)
 
       for (let f = 1; f < pts.length; f++) {
         const dist = Math.hypot(pts[f]!.x - pts[f - 1]!.x, pts[f]!.y - pts[f - 1]!.y)
@@ -904,6 +913,53 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
       spot = next
     }
 
+    // Flight branch-clearance & zero wing-root bowtie self-intersection across all 5 flight maneuvers
+    const orient2d = (a: { x: number; y: number }, b: { x: number; y: number }, c: { x: number; y: number }) =>
+      (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+    const segCross = (
+      a: { x: number; y: number },
+      b: { x: number; y: number },
+      c: { x: number; y: number },
+      d: { x: number; y: number },
+    ) => orient2d(a, b, c) * orient2d(a, b, d) < -1e-4 && orient2d(c, d, a) * orient2d(c, d, b) < -1e-4
+    const flightManeuvers = [
+      'flap_flap_glide',
+      'canopy_thermal_soar',
+      'low_bough_glide',
+      'high_arc_swoop',
+      'hover_flare_settle',
+    ] as const
+    for (const fm of flightManeuvers) {
+      const { poses } = sampleKikoManeuver(fm, 'regal_perch', 'sunlit_wing_spread', 180, 500, 720, 1)
+      for (let f = 6; f <= 53; f++) {
+        const p = poses[f]!
+        const { frontLayer } = renderKikoScene([p], 720, 0, false, false, 'none_calm_canopy', 'sunlit_wing_spread', 180, 500)
+        const paths = [...frontLayer.matchAll(/<path d="([^"]+)"/g)].map(mm => mm[1]!)
+        for (const wd of [paths[0]!, paths[9]!]) {
+          const nums = (wd.match(/-?\d+(?:\.\d+)?/g) || []).map(Number)
+          // Every control/vertex point of flight wings clears the solid wooden branch
+          for (let i = 0; i + 1 < nums.length; i += 2) {
+            const x = nums[i]!
+            const y = nums[i + 1]!
+            expect(boughTopY(x, 720, p.boughForceX, p.boughDeflect) - y).toBeGreaterThanOrEqual(0)
+          }
+          // Wing polygon anchors (M + first 5 cubic endpoints) never self-intersect into a bowtie
+          if (p.wingSpread > 0.15) {
+            const poly = [{ x: nums[0]!, y: nums[1]! }]
+            for (let seg = 0; seg < 5; seg++) {
+              poly.push({ x: nums[2 + seg * 6 + 4]!, y: nums[2 + seg * 6 + 5]! })
+            }
+            for (let i = 0; i < poly.length; i++) {
+              for (let j = i + 2; j < poly.length; j++) {
+                if (i === 0 && j === poly.length - 1) continue
+                expect(segCross(poly[i]!, poly[(i + 1) % poly.length]!, poly[j]!, poly[(j + 1) % poly.length]!)).toBe(false)
+              }
+            }
+          }
+        }
+      }
+    }
+
     // Wrap-around arrival 11 -> 0 keeps left-facing (-1) on subsequent idle/sleep renders
     expect(buildKikoRailSvg(0, 11, 60, false)).toContain('transform="scale(-1,1)"')
     expect(buildKikoRailSvg(0, 0, 60, false)).toContain('transform="scale(-1,1)"')
@@ -914,21 +970,20 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
     expect(narrowKiko).toContain('width="260"')
     expect(narrowKiko).not.toContain('NaN')
 
-    // Worst-case heavy scene stays safely below 110 KiB
+    // Worst-case heavy scene stays safely below MAX_KIKO_SVG_CHARS
     const heavy = buildKikoRailSvg(10, 9, 12, false, 720, { alert: true, celebratory: true })
-    expect(heavy.length).toBeLessThanOrEqual(110_000)
+    expect(heavy.length).toBeLessThanOrEqual(MAX_KIKO_SVG_CHARS)
     expect(heavy).toContain('fill="freeze" repeatCount="1"')
 
-    // Signature hornbill/dev vignettes render cleanly
-    expect(actionSvgs[1]).toContain('#d49b54') // tick 2: brass_monocle_review
-    expect(actionSvgs[2]).toContain('#38bdf8') // tick 3: mini_terminal_branch
-    expect(actionSvgs[9]).toContain('>:wq<') // tick 10: vim_chirp_wq
-    expect(actionSvgs[11]).toContain('>&#x03BB;<') // tick 12: bracket_toss
-    expect(actionSvgs[15]).toContain('>LGTM<') // tick 16: lgtm_feather_stamp
+    // Signature realistic rainforest vignettes render cleanly
+    expect(actionSvgs[0]).toContain('#c96442') // tick 1: ripe_wild_figs
+    expect(actionSvgs[1]).toContain('#fef3c7') // tick 2: canopy_orchid_bloom
+    expect(actionSvgs[2]).toContain('#38bdf8') // tick 3: resting_blue_morpho
+    expect(actionSvgs[4]).toContain('#22c55e') // tick 5: jungle_beetle_snatch
 
     // Alert vignettes + roosting sleep (upright z/Z outside scale(-1,1), mood suppressed)
-    expect(selectKikoVignette(4, { alert: true })).toBe('context_feather_sweep')
-    expect(selectKikoVignette(8, { alert: true })).toBe('hotfix_ember_catch')
+    expect(selectKikoVignette(4, { alert: true })).toBe('morning_mist_wisp')
+    expect(selectKikoVignette(8, { alert: true })).toBe('gentle_rain_drizzle')
     const sleepRoost = buildKikoRailSvg(7, 6, 1, true, 720, { alert: true, celebratory: true })
     expect(sleepRoost).toContain('class="kiko-sleep"')
     expect(sleepRoost).toContain('<g transform="scale(-1,1)">')

@@ -1,14 +1,11 @@
-// 7 silky-smooth, aerodynamically grounded C1/C2-continuous maneuvers for Kiko
-// the Great Hornbill (Buceros bicornis).
-//
-// Authentic Great Hornbill locomotion (zero weird stunts, zero sudden snaps):
-// - 56 physics keyframes per move with quintic smootherstep envelopes.
-// - Frame 0 matches startStance pixel-for-pixel; final frame matches endStance pixel-for-pixel.
-// - Smooth wing-beat launch -> gliding / swooping / thermal banking -> aerodynamic flare landing.
-// - Authentic hornbill branch side-hops & mid-hop wild-fig toss!
+// 7 aerodynamically realistic Great Hornbill maneuvers for Kiko v2:
+//   - Authentic hornbill flight rhythm: crouch anticipation -> heavy deep downstroke/upstroke cycles
+//     with real carpal wrist fold on upstroke + vertical lift bob -> serene horizontal glide ->
+//     upright fanned-tail landing flare -> soft talon touchdown -> smooth wing-fold settle!
+//   - Authentic hornbill branch side-hops & mid-hop wild-fig toss & catch!
+//   - ZERO clipping through the solid wooden branch, ZERO rapid hummingbird jitter, ZERO sudden stops!
 
 import {
-  boughBottomY,
   boughTopY,
   clamp,
   easeInOutSine,
@@ -22,21 +19,46 @@ import { lerpKikoPose, restingPoseForKikoStance } from './kiko-stances'
 function baseDurationForKikoManeuver(maneuver: KikoManeuver, distPx: number): number {
   const distFactor = clamp(distPx / 84, 0.85, 2.2)
   switch (maneuver) {
-    case 'canopy_soar_glide':
-      return clamp(2.45 * Math.sqrt(distFactor), 2.35, 3.5)
-    case 'under_branch_swoop':
-      return clamp(2.7 * Math.sqrt(distFactor), 2.55, 3.7)
-    case 'branch_sidestep_hop':
-      return clamp(2.25 * Math.sqrt(distFactor), 2.15, 3.3)
-    case 'thermal_arc_bank':
-      return clamp(2.65 * Math.sqrt(distFactor), 2.5, 3.65)
-    case 'fig_toss_hop':
-      return clamp(2.4 * Math.sqrt(distFactor), 2.3, 3.45)
-    case 'low_skim_flight':
-      return clamp(2.2 * Math.sqrt(distFactor), 2.1, 3.2)
-    case 'hover_inspect_land':
-      return clamp(2.65 * Math.sqrt(distFactor), 2.5, 3.65)
+    case 'flap_flap_glide':
+      return clamp(3.15 * Math.sqrt(distFactor), 3.0, 4.1)
+    case 'canopy_thermal_soar':
+      return clamp(3.3 * Math.sqrt(distFactor), 3.1, 4.2)
+    case 'branch_side_hops':
+      return clamp(2.65 * Math.sqrt(distFactor), 2.5, 3.6)
+    case 'wild_fig_toss_hop':
+      return clamp(2.85 * Math.sqrt(distFactor), 2.7, 3.8)
+    case 'low_bough_glide':
+      return clamp(2.85 * Math.sqrt(distFactor), 2.7, 3.7)
+    case 'high_arc_swoop':
+      return clamp(3.2 * Math.sqrt(distFactor), 3.0, 4.1)
+    case 'hover_flare_settle':
+      return clamp(3.25 * Math.sqrt(distFactor), 3.05, 4.2)
   }
+}
+
+/**
+ * Real avian 2-joint wingbeat helper:
+ * Given continuous stroke angle `theta` (0 = top of stroke, PI = bottom of power downstroke):
+ * - Downstroke (`sin(theta) > 0`): wing fully extended (`fold ≈ 0`), driving air down -> positive body lift!
+ * - Upstroke (`sin(theta) < 0`): carpal wrist folds gracefully (`fold ≈ 0.82`) as wing lifts cleanly back up!
+ */
+function avianStroke(theta: number, amp: number): {
+  lift: number
+  fold: number
+  farLift: number
+  farFold: number
+  heaveY: number
+} {
+  const lift = Math.cos(theta) * amp // +1 = top, -1 = deep downstroke bottom
+  const velDown = Math.sin(theta) // >0 during downstroke, <0 during upstroke
+  const fold = clamp(-velDown, 0, 1) * 0.82 * amp
+  // Subtle natural 0.22 rad depth offset on far wing so both wings read cleanly in 3D!
+  const farTheta = theta - 0.22
+  const farLift = Math.cos(farTheta) * amp
+  const farFold = clamp(-Math.sin(farTheta), 0, 1) * 0.82 * amp
+  // Real bird body rises smoothly during downstroke thrust and dips lightly on upstroke!
+  const heaveY = -velDown * 2.4 * amp
+  return { lift, fold, farLift, farFold, heaveY }
 }
 
 export function sampleKikoManeuver(
@@ -53,13 +75,8 @@ export function sampleKikoManeuver(
   const distPx = Math.abs(xTo - xFrom)
   const durSec = baseDurationForKikoManeuver(maneuver, distPx)
 
-  const steps = 55 // 56 smooth keyframes
+  const steps = 59 // 60 silky-smooth keyframes
   const poses: KikoPose[] = []
-
-  const bell = (t: number): number => {
-    const s = Math.sin(Math.PI * clamp(t, 0, 1))
-    return s * s
-  }
 
   const pulse = (t: number, a: number, b: number): number => {
     if (t <= a || t >= b) return 0
@@ -70,10 +87,6 @@ export function sampleKikoManeuver(
 
   for (let i = 0; i <= steps; i++) {
     const t = i / steps
-    const s = smootherstep(t)
-    const env = bell(t)
-    const base = lerpKikoPose(startPose, endPose, s)
-
     if (i === 0) {
       poses.push({ ...startPose })
       continue
@@ -83,9 +96,17 @@ export function sampleKikoManeuver(
       continue
     }
 
-    const cx = lerp(startPose.cx, endPose.cx, easeInOutSine(t))
+    const s = smootherstep(t)
+    const base = lerpKikoPose(startPose, endPose, s)
+
+    // Flight moves pause briefly for crouch anticipation [0..0.10] and smooth wing-fold settle [0.88..1.0]
+    const isHop = maneuver === 'branch_side_hops' || maneuver === 'wild_fig_toss_hop'
+    const travelU = isHop
+      ? smootherstep(clamp((t - 0.06) / 0.86, 0, 1))
+      : smootherstep(clamp((t - 0.10) / 0.76, 0, 1))
+
+    const cx = lerp(startPose.cx, endPose.cx, isHop ? easeInOutSine(travelU) : travelU)
     const topY = boughTopY(cx, width)
-    const botY = boughBottomY(cx, width)
 
     let cy = base.cy
     let bodyAngle = base.bodyAngle
@@ -93,211 +114,248 @@ export function sampleKikoManeuver(
     let neckDy = base.neckDy
     let headAngle = base.headAngle
     let wingSpread = base.wingSpread
-    let wingFlap = base.wingFlap
-    let farWingFlap = base.farWingFlap
+    let wingLift = base.wingLift
+    let wingFold = base.wingFold
+    let farWingLift = base.farWingLift
+    let farWingFold = base.farWingFold
     let tailAngle = base.tailAngle
     let tailFan = base.tailFan
     let legsTuck = base.legsTuck
-    let footX = lerp(startPose.footX, endPose.footX, s)
-    let footY = boughTopY(footX, width) + 0.6
+    let footX = lerp(startPose.footX, endPose.footX, travelU)
+    let hopFootLift = 0
     let figTossProg = 0
-    let boughForceX = lerp(xFrom, xTo, s)
+    const boughForceX = lerp(xFrom, xTo, travelU)
     let boughDeflect = base.boughDeflect
     let leafShake = 0
-    let shadowX = cx
+    const shadowX = cx
     let shadowScale = base.shadowScale
     let shadowOpacity = base.shadowOpacity
     let expression = base.expression ?? 'calm'
 
+    /**
+     * Shared photorealistic avian takeoff -> flight -> upright tail-fanning flare -> wing-fold settle helper!
+     */
+    const applyFlightCycle = (
+      cruiseClearance: number,
+      flapWindows: Array<{ a: number; b: number; beats: number; amp: number }>,
+      glideNearLift: number,
+      glideFarLift: number,
+      flareStrength: number,
+    ) => {
+      const crouch = pulse(t, 0.0, 0.14)
+      // Smooth rapid climb off the branch & gentle descent onto the branch (keeps full wing clearance!)
+      const airborne = smoothstep(clamp((t - 0.08) / 0.16, 0, 1)) * smoothstep(clamp((0.89 - t) / 0.18, 0, 1))
+      const flare = pulse(t, 0.68, 0.90)
+      const settle = pulse(t, 0.84, 0.99)
+
+      // Combine deliberate slow wingbeat windows with true 3D outstretched soaring glide!
+      let flapActive = 0
+      let flapWLift = 0
+      let flapWFold = 0
+      let flapFLift = 0
+      let flapFFold = 0
+      let heave = 0
+      for (const fw of flapWindows) {
+        if (t > fw.a && t < fw.b) {
+          const u = (t - fw.a) / (fw.b - fw.a)
+          const env = Math.sin(Math.PI * u)
+          const theta = u * Math.PI * 2 * fw.beats
+          const st = avianStroke(theta, fw.amp)
+          flapActive = Math.max(flapActive, env)
+          flapWLift += st.lift * env
+          flapWFold = Math.max(flapWFold, st.fold * env)
+          flapFLift += st.farLift * env
+          flapFFold = Math.max(flapFFold, st.farFold * env)
+          heave += st.heaveY * env
+        }
+      }
+
+      const cruiseY = clamp(topY - cruiseClearance, 28, topY - 26)
+      cy = clamp(lerp(base.cy + crouch * 2.6 + settle * 1.4, cruiseY, airborne) + heave, 27, topY - 10)
+
+      // Physical ground/branch clearance guard: birds raise wings up on takeoff/landing and never beat through a solid branch!
+      const clearance = topY - cy
+      const minDownLift = lerp(0.55, -0.95, smoothstep(clamp((clearance - 17) / 16, 0, 1)))
+      // Keep lift positive during wing unfurl/fold so the wing opens upward off the back & folds cleanly back in!
+      const wLift = clamp(lerp(glideNearLift, flapWLift, flapActive) + flare * 0.82, minDownLift, 1)
+      const fLift = clamp(lerp(glideFarLift, flapFLift, flapActive) + flare * 0.88, minDownLift, 1)
+      const wFold = flapWFold
+      const fFold = flapFFold
+
+      // Horizontal streamlined flight body -> dramatic upright braking flare approaching the branch!
+      const takeoffPitch = pulse(t, 0.10, 0.28) * -14
+      const flarePitch = flare * (-36 * flareStrength)
+      bodyAngle = lerp(base.bodyAngle + crouch * 8, -2, airborne) + takeoffPitch + flarePitch
+
+      // Extended streamlined cream neck in flight, retracting softly upright during flare & settle
+      neckDx = lerp(base.neckDx, lerp(7.8, 3.0, flare), airborne)
+      neckDy = lerp(base.neckDy, lerp(-2.6, -8.8, flare), airborne)
+      headAngle = lerp(base.headAngle, lerp(-2, 10, flare), airborne)
+
+      // Wings unfurl cleanly on pushoff [0.04..0.16], stay full during flight/flare, and fold smoothly [0.84..0.96]!
+      const spreadEnv = smoothstep(clamp((t - 0.04) / 0.12, 0, 1)) * smoothstep(clamp((0.96 - t) / 0.12, 0, 1))
+      wingSpread = clamp(lerp(base.wingSpread, 1.0, spreadEnv), 0, 1)
+      wingLift = clamp(lerp(base.wingLift, wLift, spreadEnv), -1.0, 1.0)
+      wingFold = clamp(lerp(base.wingFold, wFold, spreadEnv), 0, 1)
+      farWingLift = clamp(lerp(base.farWingLift, fLift, spreadEnv), -1.0, 1.0)
+      farWingFold = clamp(lerp(base.farWingFold, fFold, spreadEnv), 0, 1)
+
+      // Long white-and-black banded tail streams straight behind in flight, then FANS WIDE DOWNWARD as airbrake on flare!
+      tailAngle = lerp(base.tailAngle, lerp(4, 54 * flareStrength, flare), airborne)
+      tailFan = lerp(base.tailFan, lerp(1.08, 1.56, flare), airborne)
+
+      // Talons tuck sleekly under white belly during cruise, then reach forward early during landing flare!
+      const tuckEnv = smoothstep(clamp((t - 0.14) / 0.12, 0, 1)) * smoothstep(clamp((0.82 - t) / 0.14, 0, 1))
+      legsTuck = lerp(base.legsTuck, 1.0, tuckEnv)
+
+      boughDeflect = base.boughDeflect * (1 - airborne) + crouch * 1.6 + settle * 2.0
+      leafShake = (crouch * 1.4 - settle * 1.8) * moveDir
+      shadowScale = lerp(base.shadowScale, 0.44, airborne)
+      shadowOpacity = lerp(base.shadowOpacity, 0.12, airborne)
+    }
+
     switch (maneuver) {
-      case 'canopy_soar_glide': {
-        // 2 graceful launch beats -> wide serene sunlit glide -> gentle flare touchdown!
-        const lift = pulse(t, 0.04, 0.96)
-        const flightY = clamp(topY - 34.5, 22, topY - 22)
-        cy = lerp(base.cy, flightY, lift)
-        const takeoffTilt = pulse(t, 0.04, 0.32) * -16
-        const flareTilt = pulse(t, 0.72, 0.96) * -22
-        bodyAngle = lerp(base.bodyAngle, -2, lift) + takeoffTilt + flareTilt
-        neckDx = lerp(base.neckDx, 6.2, lift)
-        neckDy = lerp(base.neckDy, -3.2, lift)
-        headAngle = lerp(base.headAngle, 0, lift)
-        wingSpread = clamp(lerp(base.wingSpread, 1.0, smoothstep(clamp(lift * 1.4, 0, 1))), 0, 1)
-        // Flap early on takeoff, arch wings into a majestic dihedral soar in middle, soft braking beat on flare
-        const beatEnv = pulse(t, 0.06, 0.36) + pulse(t, 0.72, 0.94) * 0.75
-        const soarGlide = pulse(t, 0.28, 0.78)
-        const flap = Math.sin(t * Math.PI * 6.0) * beatEnv * 0.72 + soarGlide * 0.58
-        wingFlap = lerp(base.wingFlap, flap, lift)
-        farWingFlap = lerp(base.farWingFlap, Math.sin(t * Math.PI * 6.0 - 0.35) * beatEnv * 0.68 + soarGlide * 0.78, lift)
-        tailAngle = lerp(base.tailAngle, 6, lift) + pulse(t, 0.72, 0.96) * 24
-        tailFan = lerp(base.tailFan, 1.24, lift)
-        legsTuck = lerp(base.legsTuck, 0.95, pulse(t, 0.12, 0.84))
-        boughDeflect = base.boughDeflect * (1 - lift) + pulse(t, 0.02, 0.18) * 1.6 + pulse(t, 0.84, 0.98) * 1.8
-        leafShake = (pulse(t, 0.04, 0.24) - pulse(t, 0.80, 0.98)) * 1.8 * moveDir
-        shadowScale = lerp(base.shadowScale, 0.45, lift)
-        shadowOpacity = lerp(base.shadowOpacity, 0.14, lift)
+      case 'flap_flap_glide': {
+        // Real Great Hornbill flight signature: 1.5 slow heavy beats -> 3D outstretched glide -> 1 braking flare beat!
+        applyFlightCycle(
+          36.0,
+          [
+            { a: 0.12, b: 0.48, beats: 1.5, amp: 0.94 },
+            { a: 0.68, b: 0.88, beats: 1.0, amp: 0.78 },
+          ],
+          -0.34,
+          0.66,
+          1.0,
+        )
         expression = 'happy'
         break
       }
 
-      case 'under_branch_swoop': {
-        // Sweeps gracefully DOWN beneath the fig bough in a wide U-arc and climbs smoothly back on top!
-        const dipArc = pulse(t, 0.10, 0.90)
-        const swoopY = clamp(botY + 18.0, botY + 12, 92)
-        cy = lerp(base.cy, swoopY, dipArc)
-        const downPitch = pulse(t, 0.06, 0.42) * 26
-        const climbPitch = pulse(t, 0.56, 0.92) * -32
-        bodyAngle = lerp(base.bodyAngle, 2, dipArc) + downPitch + climbPitch
-        neckDx = lerp(base.neckDx, 6.4, dipArc)
-        neckDy = lerp(base.neckDy, -2.6, dipArc)
-        headAngle = lerp(base.headAngle, downPitch * 0.45 + climbPitch * 0.45, dipArc)
-        wingSpread = clamp(lerp(base.wingSpread, 0.96, smoothstep(clamp(dipArc * 1.5, 0, 1))), 0, 1)
-        const climbBeats = pulse(t, 0.58, 0.92)
-        const swoopGlide = pulse(t, 0.18, 0.68)
-        const glideCurve = swoopGlide * 0.48 + Math.sin(t * Math.PI * 5.0) * climbBeats * 0.75
-        wingFlap = lerp(base.wingFlap, glideCurve, dipArc)
-        farWingFlap = lerp(base.farWingFlap, swoopGlide * 0.66 + Math.sin(t * Math.PI * 5.0 - 0.3) * climbBeats * 0.72, dipArc)
-        tailAngle = lerp(base.tailAngle, 4, dipArc)
-        tailFan = lerp(base.tailFan, 1.28, dipArc)
-        legsTuck = lerp(base.legsTuck, 1.0, pulse(t, 0.12, 0.86))
-        boughDeflect = base.boughDeflect * (1 - dipArc) + pulse(t, 0.02, 0.16) * 1.3 + pulse(t, 0.86, 0.98) * 1.8
-        leafShake = pulse(t, 0.30, 0.74) * 2.1 * Math.sin(t * Math.PI * 4)
-        shadowScale = lerp(base.shadowScale, 0.35, dipArc)
-        shadowOpacity = lerp(base.shadowOpacity, 0.08, dipArc)
+      case 'canopy_thermal_soar': {
+        // 1.5 strong climb beats -> long silent high 3D soaring glide -> graceful upright flare touchdown!
+        applyFlightCycle(
+          38.0,
+          [
+            { a: 0.12, b: 0.40, beats: 1.5, amp: 0.94 },
+            { a: 0.72, b: 0.90, beats: 1.0, amp: 0.74 },
+          ],
+          -0.30,
+          0.72,
+          1.05,
+        )
+        expression = 'calm'
+        break
+      }
+
+      case 'low_bough_glide': {
+        // Sleek low-altitude canopy skim cleanly above the mossy bark: 1.5 crisp beats -> effortless glide -> soft perch!
+        applyFlightCycle(
+          33.0,
+          [
+            { a: 0.12, b: 0.44, beats: 1.5, amp: 0.84 },
+            { a: 0.72, b: 0.88, beats: 0.8, amp: 0.66 },
+          ],
+          -0.26,
+          0.62,
+          0.88,
+        )
         expression = 'focused'
         break
       }
 
-      case 'branch_sidestep_hop': {
-        // Authentic Great Hornbill locomotion: two smooth bouncy parabolic hops along the bough with brief balance flutters!
-        const hop1 = pulse(t, 0.06, 0.48)
-        const hop2 = pulse(t, 0.52, 0.94)
+      case 'high_arc_swoop': {
+        // Dynamic sweeping canopy arc: climbs smoothly on 1.5 deliberate beats -> serene 3D glide -> wide flare landing!
+        applyFlightCycle(
+          37.5,
+          [
+            { a: 0.12, b: 0.50, beats: 1.5, amp: 0.94 },
+            { a: 0.70, b: 0.90, beats: 1.0, amp: 0.80 },
+          ],
+          -0.36,
+          0.68,
+          1.08,
+        )
+        expression = 'happy'
+        break
+      }
+
+      case 'hover_flare_settle': {
+        // Glides across, then performs a dramatic slow-motion hovering flare right above the perch (matching ref_hornbill bottom-right!)
+        applyFlightCycle(
+          35.0,
+          [
+            { a: 0.12, b: 0.40, beats: 1.5, amp: 0.88 },
+            { a: 0.56, b: 0.88, beats: 1.5, amp: 0.84 },
+          ],
+          -0.28,
+          0.66,
+          1.18,
+        )
+        expression = 'curious'
+        break
+      }
+
+      case 'branch_side_hops': {
+        // Authentic Great Hornbill branch locomotion: two bouncy parabolic hops along the bark with cute balance wing flicks!
+        const env = pulse(t, 0.02, 0.98)
+        const hop1 = pulse(t, 0.08, 0.48)
+        const hop2 = pulse(t, 0.52, 0.90)
         const hopLift = clamp(hop1 + hop2, 0, 1)
-        const crouch = pulse(t, 0.44, 0.56) * 3.0
-        cy = clamp(lerp(base.cy, topY - 13.8, env) - hopLift * 14.5 + crouch, 22, topY - 9)
-        bodyAngle = lerp(base.bodyAngle, -20, env) + hopLift * 6
-        neckDx = lerp(base.neckDx, 3.0, env)
-        neckDy = lerp(base.neckDy, -7.2, env)
+        const crouch = pulse(t, 0.02, 0.12) * 2.4 + pulse(t, 0.45, 0.55) * 2.8 + pulse(t, 0.88, 0.98) * 1.8
+        cy = clamp(lerp(base.cy, topY - 15.2, env) - hopLift * 13.5 + crouch, 24, topY - 10)
+        bodyAngle = lerp(base.bodyAngle, -28, env) + hopLift * 6
+        neckDx = lerp(base.neckDx, 3.2, env)
+        neckDy = lerp(base.neckDy, -8.4, env)
         headAngle = lerp(base.headAngle, 4, env) - hopLift * 6
-        wingSpread = clamp(lerp(base.wingSpread, 0.52, hopLift), 0, 1)
-        wingFlap = lerp(base.wingFlap, Math.sin(t * Math.PI * 8) * 0.55 * hopLift, env)
-        farWingFlap = lerp(base.farWingFlap, Math.sin(t * Math.PI * 8 - 0.3) * 0.45 * hopLift, env)
-        tailAngle = lerp(base.tailAngle, 52 - hopLift * 18, env)
-        tailFan = lerp(base.tailFan, 1.12, hopLift)
-        legsTuck = lerp(base.legsTuck, 0.48, hopLift)
+        // Brief poised balance wing lift during each hop (NOT frantic flapping!)
+        wingSpread = clamp(lerp(base.wingSpread, 0.54, hopLift), 0, 1)
+        wingLift = lerp(base.wingLift, 0.45, hopLift)
+        wingFold = lerp(base.wingFold, 0.18, hopLift)
+        farWingLift = lerp(base.farWingLift, 0.35, hopLift)
+        tailAngle = lerp(base.tailAngle, 54 - hopLift * 14, env)
+        tailFan = lerp(base.tailFan, 1.15, hopLift)
+        legsTuck = lerp(base.legsTuck, 0.42, hopLift)
         footX = lerp(base.footX, cx, hopLift)
-        footY = boughTopY(footX, width) + 0.6 - hopLift * 12.5
-        boughForceX = cx
-        boughDeflect = base.boughDeflect + crouch * 0.55 + pulse(t, 0.88, 0.98) * 1.2
-        leafShake = (hop1 - hop2) * 1.3 * moveDir
+        hopFootLift = hopLift * 11.5
+        boughDeflect = base.boughDeflect + crouch * 0.55
+        leafShake = (hop1 - hop2) * 1.2 * moveDir
         shadowScale = lerp(base.shadowScale, 0.68, hopLift)
         shadowOpacity = lerp(base.shadowOpacity, 0.22, hopLift)
         expression = 'happy'
         break
       }
 
-      case 'thermal_arc_bank': {
-        // High sweeping sunlit thermal soar near the top of the rail (y ~ 22) with smooth banking wings!
-        const soar = pulse(t, 0.04, 0.96)
-        const highY = clamp(topY - 41.0, 20, topY - 26)
-        cy = lerp(base.cy, highY, soar)
-        const climbTilt = pulse(t, 0.05, 0.38) * -22
-        const descendTilt = pulse(t, 0.60, 0.94) * 18
-        bodyAngle = lerp(base.bodyAngle, -4, soar) + climbTilt + descendTilt
-        neckDx = lerp(base.neckDx, 6.4, soar)
-        neckDy = lerp(base.neckDy, -3.4, soar)
-        headAngle = lerp(base.headAngle, -4, soar)
-        wingSpread = clamp(lerp(base.wingSpread, 1.0, smoothstep(clamp(soar * 1.4, 0, 1))), 0, 1)
-        const beats = pulse(t, 0.06, 0.34) * Math.sin(t * Math.PI * 7.0) * 0.7
-        const bankGlide = pulse(t, 0.28, 0.80)
-        wingFlap = lerp(base.wingFlap, beats + bankGlide * 0.52, soar)
-        farWingFlap = lerp(base.farWingFlap, beats * 0.85 + bankGlide * 0.72, soar)
-        tailAngle = lerp(base.tailAngle, 10, soar) + pulse(t, 0.76, 0.96) * 20
-        tailFan = lerp(base.tailFan, 1.32, soar)
-        legsTuck = lerp(base.legsTuck, 0.98, pulse(t, 0.10, 0.86))
-        boughDeflect = base.boughDeflect * (1 - soar) + pulse(t, 0.02, 0.16) * 1.5 + pulse(t, 0.86, 0.98) * 1.7
-        leafShake = pulse(t, 0.82, 0.98) * 1.6 * moveDir
-        shadowScale = lerp(base.shadowScale, 0.38, soar)
-        shadowOpacity = lerp(base.shadowOpacity, 0.10, soar)
-        expression = 'calm'
-        break
-      }
-
-      case 'fig_toss_hop': {
-        // Iconic Great Hornbill move: lively hop along the bough while tossing & catching a wild golden fig!
-        const hop = pulse(t, 0.08, 0.88)
-        cy = clamp(lerp(base.cy, topY - 14.0, env) - hop * 11.5, 24, topY - 9)
-        const tossUp = pulse(t, 0.22, 0.58)
-        bodyAngle = lerp(base.bodyAngle, -26, env)
+      case 'wild_fig_toss_hop': {
+        // Iconic hornbill feeding signature: hops along the branch, tosses a ripe golden-red wild fig up from its bill tip & catches it!
+        const env = pulse(t, 0.02, 0.98)
+        const hop = pulse(t, 0.08, 0.86)
+        const tossUp = pulse(t, 0.24, 0.62)
+        cy = clamp(lerp(base.cy, topY - 15.2, env) - hop * 11.0, 24, topY - 10)
+        bodyAngle = lerp(base.bodyAngle, -34, env)
         neckDx = lerp(base.neckDx, 2.8, env)
-        neckDy = lerp(base.neckDy, -8.4, env)
-        // Tilt golden bill cheerfully upward to toss and catch the wild fig!
+        neckDy = lerp(base.neckDy, -9.4, env)
         headAngle = lerp(base.headAngle, -24, tossUp)
         wingSpread = clamp(lerp(base.wingSpread, 0.42, hop), 0, 1)
-        wingFlap = lerp(base.wingFlap, Math.sin(t * Math.PI * 5) * 0.42 * hop, env)
-        farWingFlap = lerp(base.farWingFlap, Math.sin(t * Math.PI * 5 - 0.3) * 0.35 * hop, env)
-        tailAngle = lerp(base.tailAngle, 56 - hop * 14, env)
-        tailFan = lerp(base.tailFan, 1.08, hop)
-        legsTuck = lerp(base.legsTuck, 0.35, hop)
+        wingLift = lerp(base.wingLift, 0.38, hop)
+        wingFold = lerp(base.wingFold, 0.15, hop)
+        farWingLift = lerp(base.farWingLift, 0.28, hop)
+        tailAngle = lerp(base.tailAngle, 58 - hop * 12, env)
+        tailFan = lerp(base.tailFan, 1.1, hop)
+        legsTuck = lerp(base.legsTuck, 0.32, hop)
         footX = lerp(base.footX, cx, hop)
-        footY = boughTopY(footX, width) + 0.6 - hop * 9.5
-        figTossProg = t > 0.18 && t < 0.82 ? clamp((t - 0.18) / 0.64, 0, 1) : 0
-        boughForceX = cx
-        boughDeflect = base.boughDeflect + pulse(t, 0.82, 0.96) * 1.4
+        hopFootLift = hop * 9.0
+        figTossProg = t > 0.20 && t < 0.78 ? clamp((t - 0.20) / 0.58, 0, 1) : 0
+        boughDeflect = base.boughDeflect + pulse(t, 0.82, 0.96) * 1.5
         leafShake = hop * 1.2 * moveDir
         shadowScale = lerp(base.shadowScale, 0.72, hop)
         shadowOpacity = lerp(base.shadowOpacity, 0.24, hop)
         expression = 'happy'
         break
       }
-
-      case 'low_skim_flight': {
-        // Sleek swift-yet-smooth low canopy skim just above the fig bough with 3 rhythmic wingbeats!
-        const skim = pulse(t, 0.05, 0.95)
-        cy = clamp(lerp(base.cy, topY - 22.0, skim), 24, topY - 9)
-        bodyAngle = lerp(base.bodyAngle, 2, skim) + pulse(t, 0.76, 0.95) * -20
-        neckDx = lerp(base.neckDx, 6.8, skim)
-        neckDy = lerp(base.neckDy, -2.8, skim)
-        headAngle = lerp(base.headAngle, 2, skim)
-        wingSpread = clamp(lerp(base.wingSpread, 0.95, smoothstep(clamp(skim * 1.5, 0, 1))), 0, 1)
-        wingFlap = lerp(base.wingFlap, Math.sin(t * Math.PI * 6.5) * 0.92, skim)
-        farWingFlap = lerp(base.farWingFlap, Math.sin(t * Math.PI * 6.5 - 0.35) * 0.84, skim)
-        tailAngle = lerp(base.tailAngle, 4, skim) + pulse(t, 0.74, 0.95) * 22
-        tailFan = lerp(base.tailFan, 1.18, skim)
-        legsTuck = lerp(base.legsTuck, 0.95, pulse(t, 0.10, 0.84))
-        boughDeflect = base.boughDeflect * (1 - skim) + pulse(t, 0.84, 0.98) * 1.6
-        leafShake = Math.sin(t * Math.PI * 5) * 1.6 * skim
-        shadowScale = lerp(base.shadowScale, 0.62, skim)
-        shadowOpacity = lerp(base.shadowOpacity, 0.22, skim)
-        expression = 'focused'
-        break
-      }
-
-      case 'hover_inspect_land': {
-        // Lifts cleanly, glides over the target perch, performs a gentle hovering brake, and lands softly!
-        const fly = pulse(t, 0.04, 0.94)
-        const hoverWindow = pulse(t, 0.56, 0.86)
-        const cruiseY = clamp(topY - 31.0, 22, topY - 20)
-        const hoverY = clamp(topY - 23.0 + Math.sin(t * Math.PI * 8) * 1.6, 24, topY - 16)
-        cy = lerp(base.cy, lerp(cruiseY, hoverY, hoverWindow), fly)
-        bodyAngle = lerp(base.bodyAngle, lerp(-6, -30, hoverWindow), fly)
-        neckDx = lerp(base.neckDx, lerp(5.8, 3.2, hoverWindow), fly)
-        neckDy = lerp(base.neckDy, lerp(-3.6, -6.8, hoverWindow), fly)
-        headAngle = lerp(base.headAngle, hoverWindow * 16, fly)
-        wingSpread = clamp(lerp(base.wingSpread, 0.96, smoothstep(clamp(fly * 1.5, 0, 1))), 0, 1)
-        const hoverBeats = Math.sin(t * Math.PI * 9.0) * (0.45 + hoverWindow * 0.55)
-        wingFlap = lerp(base.wingFlap, hoverBeats, fly)
-        farWingFlap = lerp(base.farWingFlap, Math.sin(t * Math.PI * 9.0 - 0.35) * (0.4 + hoverWindow * 0.5), fly)
-        tailAngle = lerp(base.tailAngle, lerp(14, 52, hoverWindow), fly)
-        tailFan = lerp(base.tailFan, 1.32, fly)
-        legsTuck = lerp(base.legsTuck, 0.85 * (1 - hoverWindow * 0.72), pulse(t, 0.08, 0.88))
-        boughDeflect = base.boughDeflect * (1 - fly) + pulse(t, 0.84, 0.98) * 1.4
-        leafShake = hoverWindow * 1.5 * Math.sin(t * Math.PI * 8)
-        shadowScale = lerp(base.shadowScale, lerp(0.48, 0.76, hoverWindow), fly)
-        shadowOpacity = lerp(base.shadowOpacity, lerp(0.16, 0.28, hoverWindow), fly)
-        expression = 'curious'
-        break
-      }
     }
+
+    // Compute footY with live boughDeflect so frames 0->1 and 58->59 have exact 0.0px talon continuity!
+    const footY = boughTopY(footX, width, boughForceX, boughDeflect) + 0.6 - hopFootLift
 
     poses.push({
       dir: moveDir,
@@ -308,8 +366,10 @@ export function sampleKikoManeuver(
       neckDy,
       headAngle,
       wingSpread,
-      wingFlap,
-      farWingFlap,
+      wingLift,
+      wingFold,
+      farWingLift,
+      farWingFold,
       tailAngle,
       tailFan,
       legsTuck,
