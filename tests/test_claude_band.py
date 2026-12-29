@@ -29,7 +29,17 @@ def test_plugin_manifest_wires_claude_band_module() -> None:
     assert marketplace_json["plugins"][0]["version"] == plugin_json["version"]
     assert band_hook == {"hooks": {}, "modules": ["./band/register.tsx"]}
 
-    for rel in ("hooks/band/types.d.ts", "hooks/band/metrics.ts", "hooks/band/capu.ts", "hooks/band/register.tsx"):
+    for rel in (
+        "hooks/band/types.d.ts",
+        "hooks/band/metrics.ts",
+        "hooks/band/capu-types.ts",
+        "hooks/band/capu-stances.ts",
+        "hooks/band/capu-maneuvers.ts",
+        "hooks/band/capu-vignettes.ts",
+        "hooks/band/capu-render.ts",
+        "hooks/band/capu.ts",
+        "hooks/band/register.tsx",
+    ):
         target = REPO_ROOT / rel
         assert target.is_file(), f"Missing plugin band file: {rel}"
 
@@ -39,6 +49,9 @@ def test_plugin_manifest_wires_claude_band_module() -> None:
     assert "buildBandSvg(" in reg_src
     assert "buildCapuRailSvg(" in reg_src
     assert 'label="Refresh"' in reg_src
+    assert 'key="pq-capu-toggle"' in reg_src
+    assert "'Capu ▴'" in reg_src and "'Capu ▾'" in reg_src
+    assert 'b.capuVisible' in reg_src
     assert 'label="▾"' in reg_src and 'label="▴"' in reg_src
     for removed in ('label="Score"', 'label="Audit"', 'label="App"', 'label="Compact"', 'label="Details"'):
         assert removed not in reg_src

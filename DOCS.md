@@ -1,4 +1,4 @@
-# PromptyQ Documentation (`promptyq-client` v3.3.9)
+# PromptyQ Documentation (`promptyq-client` v3.3.10)
 
 > **Live Web Docs & Interactive Reference:** [https://v3.92-5-14-65.sslip.io/docs](https://v3.92-5-14-65.sslip.io/docs)
 
@@ -68,16 +68,23 @@ PQ wayfarer │ Craft 67/100 │ Eff 75/100 (Cache 99%) │ ✓ clean
 Habits      │ Clarity 80 · Plan 54 · Test 65 · Sec 67 · Context 57 │ Solo 48% · 2.0t green
 ```
 
-#### Native Claude Code Plugin & Slash Commands
+#### Native Claude Desktop & Claude Code Plugin (AbovePrompt Band + Capu)
 
-Install PromptyQ directly inside Claude Code via the official plugin marketplace:
+Install PromptyQ directly inside Claude Desktop or Claude Code via the official plugin marketplace:
 
 ```text
 /plugin marketplace add Fender2003/promptyq
 /plugin install promptyq@promptyq
 ```
 
-Both the plugin (`skills/`) and `pq init` (`~/.claude/commands/`) expose three concise slash commands inside Claude Code:
+The plugin renders the **AbovePrompt Band** directly above your prompt composer (coexisting cleanly with other plugins):
+
+- **`Off` | `Live`** — pause or resume tracking for the active repository.
+- **`Capu ▴` / `Capu ▾`** *(Claude Desktop only, persisted)* — collapse or expand **Capu**, the zero-dependency 2-bone IK white-headed capuchin companion on a transparent `720×112` branch rail above the band. Capu stays completely calm at rest (zero continuous looping distraction), plays one of **11,172** smooth non-repeating over/under-branch moves and developer micro-scenes (`git` branch rebase, `:wq`, `LGTM`, brass diff magnifier, mini-laptop, espresso mug, rubber duck, lo-fi headphones, KV-cache crystal, and more) when you click **Refresh**, and curls up on the bark or in an under-branch leaf hammock when `Off`.
+- **`Refresh`** — runs `pq flush`, fetches fresh scores, and triggers Capu's next move (skipped while Capu is collapsed or `Off`).
+- **`▴` / `▾`** — collapse between the 1-line compact strip and full 4-KPI + 5-Habit card.
+
+Both the plugin (`skills/`) and `pq init` (`~/.claude/commands/`) also expose three slash commands inside Claude Code:
 
 | Slash Command | Action |
 | --- | --- |

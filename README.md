@@ -85,12 +85,18 @@ pq bar full       # 2-line PonyTail detail strip with all 5 Core Habits + Solo M
 pq bar off        # Hide statusLine cleanly
 ```
 
-Or install PromptyQ directly as a native Claude Code plugin for `/pq`, `/pq-bar`, and `/pq-audit`:
+Or install PromptyQ directly as a native Claude Desktop & Claude Code plugin for the **AbovePrompt Band**, `/pq`, `/pq-bar`, and `/pq-audit`:
 
 ```text
 /plugin marketplace add Fender2003/promptyq
 /plugin install promptyq@promptyq
 ```
+
+Inside Claude Desktop and Claude Code, the **AbovePrompt Band** displays live Craft Score, Efficiency, Context Health, Project Mastery, and 5 Core Habits directly above your prompt input:
+- **`Off` / `Live`** — pause or enable tracking for the current repository.
+- **`Capu ▴` / `Capu ▾`** *(Claude Desktop)* — collapse or expand **Capu**, the animated white-headed capuchin companion perched and hanging along a transparent branch rail above the band (stays calm at rest, triggers one of 11,172 non-repeating over/under-branch scenes and dev vignettes on manual **Refresh**, and naps on the branch or in an under-branch leaf hammock when `Off`).
+- **`Refresh`** — flush local transcripts, sync live scores, and advance Capu to its next scene.
+- **`▴` / `▾`** — collapse between the 1-line compact strip and full 4-column + 5-habit grid.
 
 ### Codex CLI, Gemini CLI & SSH Split-Pane HUD (`pq watch` & `pq tmux`)
 
@@ -168,7 +174,7 @@ Full documentation with metric explanations and agent setup lives in **[DOCS.md]
 ## Repository Layout
 
 - `promptyq_client/` — Pure Python 3.10+ stdlib thin client (`cli.py`, `pq_hooks.py`, `pq_tailer.py`, `pq_run.py`, `pq_projects.py`, `git_snapshot.py`, `bootstrap_app.py`)
-- `.claude-plugin/` & `skills/` — Native Claude Code plugin manifest (`plugin.json`, `marketplace.json`) and `/pq`, `/pq-bar`, `/pq-audit` skills
+- `.claude-plugin/`, `hooks/band/`, & `skills/` — Native Claude Desktop & Claude Code plugin manifest (`plugin.json`, `marketplace.json`), AbovePrompt Band + Capu companion SVG/SMIL engine (`hooks/band/`), and `/pq`, `/pq-bar`, `/pq-audit` skills
 - `macos-mini/` — Native Swift/AppKit/WKWebView floating collapsible sidebar (`PromptyQ.app`, ~2 MB, zero Electron)
 - `vscode-extension/` — Passive IDE LSP bridge & Cockpit HUD extension (`promptyq.promptyq-vscode`)
 - `DOCS.md` — Comprehensive public documentation (also hosted at [https://v3.92-5-14-65.sslip.io/docs](https://v3.92-5-14-65.sslip.io/docs))

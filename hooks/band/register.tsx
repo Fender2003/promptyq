@@ -103,22 +103,27 @@ async function readLocalSnapshot($: EngineInterface, forceFetch = false): Promis
 }
 
 async function syncBand($: EngineInterface, forceFetch = false): Promise<PromptyQBandState> {
+  const snap = await readLocalSnapshot($, forceFetch)
   const savedMode = normalizeMode(await $.store.get('mode').catch(() => undefined), 'on')
   const savedDetails = await $.store.get('details').catch(() => undefined)
   const details = typeof savedDetails === 'boolean' ? savedDetails : true
-  const snap = await readLocalSnapshot($, forceFetch)
+  const savedCapu = await $.store.get('capu').catch(() => undefined)
+  const capuVisible = typeof savedCapu === 'boolean' ? savedCapu : true
   const effectiveMode: BandMode = snap.enabled === false && savedMode !== 'off' ? 'off' : savedMode
+  const effectiveEnabled = effectiveMode === 'off' ? false : Boolean(snap.enabled)
 
   return update($, band, cur => {
     const sameEnabledProject =
-      Boolean(snap.enabled) && Boolean(snap.projectId) && cur.projectId === snap.projectId
+      effectiveEnabled && Boolean(snap.projectId) && cur.projectId === snap.projectId
     const baseState = sameEnabledProject ? { ...EMPTY_BAND, ...cur } : { ...EMPTY_BAND }
     const curSpot = cur.capuSpot ?? 0
     return {
       ...baseState,
       ...snap,
+      enabled: effectiveEnabled,
       mode: effectiveMode,
       details,
+      capuVisible,
       // Collapse prevSpot === curSpot on background syncs so Capu stays calmly perched
       // and only plays a movement transition when the user clicks Refresh.
       capuSpot: curSpot,
@@ -219,11 +224,20 @@ export const register: Register = on => {
 
     const toggleDetails = async () => {
       const nextDetails = !b.details
+      await $.store.set('details', nextDetails).catch(() => {})
       await update($, band, cur => {
         const spot = cur.capuSpot ?? 0
         return { ...cur, details: nextDetails, capuSpot: spot, capuPrevSpot: spot }
       })
-      await $.store.set('details', nextDetails).catch(() => {})
+    }
+
+    const toggleCapu = async () => {
+      const nextCapu = !b.capuVisible
+      await $.store.set('capu', nextCapu).catch(() => {})
+      await update($, band, cur => {
+        const spot = cur.capuSpot ?? 0
+        return { ...cur, capuVisible: nextCapu, capuSpot: spot, capuPrevSpot: spot }
+      })
     }
 
     const refreshNow = async () => {
@@ -232,7 +246,7 @@ export const register: Register = on => {
       await syncBand($, true).catch(() => {})
       await update($, band, cur => {
         const prev = cur.capuSpot ?? 0
-        if (cur.mode === 'off') {
+        if (cur.mode === 'off' || cur.capuVisible === false) {
           return { ...cur, capuSpot: prev, capuPrevSpot: prev }
         }
         return {
@@ -258,20 +272,35 @@ export const register: Register = on => {
       )
 
     let capuRail: ReturnType<typeof Box> | undefined
-    if (e.surface === 'desktop') {
+    if (e.surface === 'desktop' && b.capuVisible) {
       const { Svg } = $.ui.resolve(e)
       const isOff = b.mode === 'off'
       const capuOpts = {
         alert: b.threadStatus === 'polluted',
         celebratory: (b.overallScore ?? 0) >= 80,
+        threadStatus: b.threadStatus,
+        overallScore: b.overallScore,
+        kvCacheHitPct: b.kvCacheHitPct,
+        domainGaps: b.domainGaps,
       }
       capuRail = (
         <Svg
           source={buildCapuRailSvg(b.capuSpot, b.capuPrevSpot, b.capuTick, isOff, 720, capuOpts)}
-          alt={capuAltText(b.capuSpot, isOff)}
+          alt={capuAltText(b.capuSpot, isOff, b.capuTick)}
         />
       )
     }
+
+    const capuToggle =
+      e.surface === 'desktop' ? (
+        <Button
+          key="pq-capu-toggle"
+          plain
+          {...(b.capuVisible ? {} : { dimColor: true })}
+          label={b.capuVisible ? 'Capu ▴' : 'Capu ▾'}
+          onPress={toggleCapu}
+        />
+      ) : undefined
 
     if (!b.details) {
       const craftStr = b.overallScore !== null ? `Craft ${b.overallScore}` : 'Craft --'
@@ -303,6 +332,7 @@ export const register: Register = on => {
               </Box>
             )}
             <Box flexGrow={1} />
+            {capuToggle}
             <Button key="pq-refresh" plain label="Refresh" onPress={refreshNow} />
             <Button key="pq-toggle" plain label="▾" onPress={toggleDetails} />
           </Box>
@@ -382,6 +412,7 @@ export const register: Register = on => {
             />
           ))}
           <Box flexGrow={1} />
+          {capuToggle}
           <Button key="pq-refresh" plain label="Refresh" onPress={refreshNow} />
           <Button key="pq-toggle" plain label="▴" onPress={toggleDetails} />
         </Box>

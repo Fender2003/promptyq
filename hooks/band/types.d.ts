@@ -43,6 +43,7 @@ export type PromptyQBandState = {
   capuSpot: number
   capuPrevSpot: number
   capuTick: number
+  capuVisible: boolean
 }
 
 declare module 'claude-code' {
