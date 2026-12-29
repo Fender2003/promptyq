@@ -263,7 +263,7 @@ def test_release_url_validation_control_char_stripping_semver_and_set_url(
         lambda url, timeout=3.0, token=None: (
             200,
             {
-                "latest_version": "3.4.0",
+                "latest_version": "9.9.0",
                 "release_notes": "Fast fix\x1b[31m\x07\x7f!\nnext",
                 "release_url": "https://user:pw@evil.example/x",
             },
@@ -2313,8 +2313,8 @@ def test_macos_mini_auto_remote_tail_sync_and_install_sh_flush(tmp_path: Path) -
     assert len(calls_without_projects) == 1, calls_without_projects
     assert calls_without_projects[0].startswith("init "), calls_without_projects
 
-    # 3) Version 3.3.11 matches __version__ across all client manifests & macOS sources
-    assert __version__ == "3.3.11"
+    # 3) Version 3.4.0 matches __version__ across all client manifests & macOS sources
+    assert __version__ == "3.4.0"
 
     plist_data = plistlib.loads((repo_root / "macos-mini" / "Info.plist").read_bytes())
     assert plist_data["CFBundleShortVersionString"] == __version__

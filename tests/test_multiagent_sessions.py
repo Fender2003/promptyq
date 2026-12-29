@@ -1,0 +1,557 @@
+"""Comprehensive cross-platform (macOS + Windows) tests for multi-agent discovery,
+session-scoped ingestion, folderless General/Scratch handling, hooks/plugins, and
+the cross-platform MiniLoopbackBridge.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from promptyq_client.cli import main as cli_main
+from promptyq_client.pq_hooks import (
+    check_antigravity_statusline,
+    check_hooks_installed,
+    install_antigravity_statusline,
+    install_hooks,
+    uninstall_hooks,
+)
+from promptyq_client.pq_mini_bridge import MiniLoopbackBridge
+from promptyq_client.pq_run import SpoolDB
+from promptyq_client.pq_sessions import (
+    GENERAL_SCRATCH_PROJECT_ID,
+    GENERAL_SCRATCH_PROJECT_NAME,
+    classify_workspace,
+    decode_cursor_project_slug,
+    discover_sessions,
+    evaluate_session_local,
+    extract_antigravity_human_prompt,
+    extract_cursor_human_prompt,
+    extract_grok_session_events,
+    extract_t3code_session_events,
+    is_scratch_workspace,
+)
+
+
+def _seed_t3_db(db_path: Path, workspace_root: str, conv_id: str) -> None:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(db_path)
+    con.executescript(
+        """
+        CREATE TABLE projection_projects (
+            project_id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            workspace_root TEXT NOT NULL,
+            deleted_at TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_threads (
+            thread_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            default_provider TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            deleted_at TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_messages (
+            message_id TEXT PRIMARY KEY,
+            thread_id TEXT NOT NULL,
+            run_id TEXT,
+            role TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            payload_json TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_turn_items (
+            turn_item_id TEXT PRIMARY KEY,
+            thread_id TEXT NOT NULL,
+            run_id TEXT,
+            ordinal INTEGER,
+            type TEXT NOT NULL,
+            status TEXT,
+            updated_at TEXT NOT NULL,
+            payload_json TEXT
+        );
+        """
+    )
+    con.execute(
+        "INSERT INTO projection_projects VALUES (?, ?, ?, NULL)",
+        ("proj-1", "demo-repo", workspace_root),
+    )
+    con.execute(
+        "INSERT INTO projection_projects VALUES (?, ?, ?, NULL)",
+        ("proj-scratch", "No project", str(db_path.parent.parent / "scratch")),
+    )
+    con.execute(
+        "INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?, NULL)",
+        ("thr-main", "proj-1", "Build agent session picker", "antigravity", "2026-12-28T10:00:00Z", "2026-12-29T12:00:00Z"),
+    )
+    # Subagent thread and imported Claude thread must be excluded from top-level T3 sessions
+    con.execute(
+        "INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?, NULL)",
+        ("thread:subagent:abc", "proj-1", "Code Reviewer", "antigravity", "2026-12-29T11:00:00Z", "2026-12-29T11:05:00Z"),
+    )
+    con.execute(
+        "INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?, NULL)",
+        ("import:claudeAgent:old", "proj-1", "Imported Claude", "claudeAgent", "2026-12-29T11:00:00Z", "2026-12-29T11:05:00Z"),
+    )
+    con.execute(
+        "INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?, NULL)",
+        ("thr-scratch", "proj-scratch", "Quick folderless question", "antigravity", "2026-12-29T11:30:00Z", "2026-12-29T11:35:00Z"),
+    )
+    con.execute(
+        "INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, ?, ?, ?)",
+        ("m1", "thr-main", "run-1", "user", "2026-12-29T11:50:00Z", json.dumps({"text": "Fix api.py and run pytest -q (token sk-ant-secret12345678901234567890)"})),
+    )
+    con.execute(
+        "INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, ?, ?, ?)",
+        ("m2", "thr-main", "run-1", "assistant", "2026-12-29T11:51:00Z", json.dumps({"text": "Updated api.py and verified tests."})),
+    )
+    con.execute(
+        "INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, ?, ?, ?)",
+        ("m3", "thr-scratch", "run-s1", "user", "2026-12-29T11:31:00Z", json.dumps({"text": "Explain Python asyncio TaskGroup"})),
+    )
+    con.execute(
+        "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            f"turn-item:provider:antigravity:native-item:provider-instance%3Aantigravity%3A{conv_id}%3Atool%3A1",
+            "thr-main",
+            "run-1",
+            1,
+            "file_change",
+            "completed",
+            "2026-12-29T11:50:20Z",
+            json.dumps({"fileName": str(Path(workspace_root) / "api.py")}),
+        ),
+    )
+    con.execute(
+        "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            f"turn-item:provider:antigravity:native-item:provider-instance%3Aantigravity%3A{conv_id}%3Atool%3A2",
+            "thr-main",
+            "run-1",
+            2,
+            "command_execution",
+            "completed",
+            "2026-12-29T11:50:40Z",
+            json.dumps({"input": "pytest -q tests/test_api.py", "exitCode": 0, "output": "5 passed"}),
+        ),
+    )
+    con.execute(
+        "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            f"turn-item:provider:antigravity:native-item:provider-instance%3Aantigravity%3A{conv_id}%3Atool%3A3",
+            "thr-main",
+            "run-1",
+            3,
+            "subagent",
+            "completed",
+            "2026-12-29T11:50:55Z",
+            json.dumps({
+                "subagentId": "sub-1",
+                "title": "Read-Only Code Reviewer",
+                "startedAt": "2026-12-29T11:50:42Z",
+                "completedAt": "2026-12-29T11:50:55Z",
+                "status": "completed",
+            }),
+        ),
+    )
+    con.commit()
+    con.close()
+
+
+def test_cross_platform_scratch_classification_and_cursor_slugs(tmp_path: Path) -> None:
+    fake_home = tmp_path / "home"
+    real_repo = fake_home / "my-cool-repo"
+    real_repo.mkdir(parents=True)
+
+    # POSIX & Windows scratch/folderless workspaces map cleanly to canonical general-scratch
+    for scratch_path in (
+        "",
+        "/",
+        "C:\\",
+        "D:/",
+        str(fake_home),
+        "/tmp/foo",
+        "/private/var/folders/ab/cd/T/x",
+        "C:\\Users\\alice\\AppData\\Local\\Temp\\abc",
+        "C:\\Users\\alice\\AppData\\Roaming\\Claude\\scratch-workspaces\\id\\scratch-2026-12-29-1234",
+        "/Users/dhruv/Library/Application Support/Claude/scratch-workspaces/a/b/scratch-2026-12-29-462e23",
+        "/Users/dhruv/.t3/scratch",
+        "empty-window",
+    ):
+        assert is_scratch_workspace(scratch_path, home_dir=fake_home), f"expected scratch: {scratch_path!r}"
+        cls = classify_workspace(scratch_path, home_dir=fake_home)
+        assert cls["id"] == GENERAL_SCRATCH_PROJECT_ID
+        assert cls["name"] == GENERAL_SCRATCH_PROJECT_NAME
+        assert cls["is_scratch"] is True
+
+    real_cls = classify_workspace(str(real_repo), home_dir=fake_home)
+    assert real_cls["is_scratch"] is False
+    assert real_cls["name"] == "my-cool-repo"
+    assert real_cls["id"] != GENERAL_SCRATCH_PROJECT_ID
+
+    # Cursor slug decoding works for POSIX hyphenated repos AND Windows drive slugs
+    posix_slug = str(real_repo).lstrip("/").replace("/", "-")
+    assert decode_cursor_project_slug(posix_slug, home_dir=fake_home) == str(real_repo)
+    assert decode_cursor_project_slug("empty-window", home_dir=fake_home) == ""
+    win_decoded = decode_cursor_project_slug("C-Users-alice-myrepo", home_dir=fake_home)
+    assert win_decoded.startswith("C:\\") and win_decoded.endswith("myrepo")
+
+
+def test_prompt_wrapper_stripping_for_antigravity_and_cursor() -> None:
+    ag_raw = (
+        "<USER_REQUEST>\n<t3_code_instructions>long system prompt</t3_code_instructions>\n"
+        "<user_request>\nRefactor login flow with CSRF check\n</user_request>"
+        "<runtime_info>harness</runtime_info>\n</USER_REQUEST>"
+    )
+    assert extract_antigravity_human_prompt(ag_raw) == "Refactor login flow with CSRF check"
+
+    cur_raw = "<timestamp>Friday, Aug 14, 2026</timestamp>\n<user_query>\nAdd unit tests for auth.py\n</user_query>"
+    assert extract_cursor_human_prompt(cur_raw) == "Add unit tests for auth.py"
+    assert extract_cursor_human_prompt("<ide_opened_file>foo.ts</ide_opened_file>") == ""
+
+
+def test_discover_and_extract_all_seven_agents(tmp_path: Path, monkeypatch) -> None:
+    fake_home = tmp_path / "userhome"
+    repo_dir = fake_home / "demo-repo"
+    repo_dir.mkdir(parents=True)
+    # Isolate env overrides so host ~/.claude etc. are never scanned
+    for var in (
+        "PROMPTYQ_CLAUDE_DIR",
+        "PQ_CLAUDE_DIR",
+        "PROMPTYQ_CODEX_DIR",
+        "PQ_CODEX_DIR",
+        "CODEX_HOME",
+        "PROMPTYQ_GEMINI_DIR",
+        "PQ_GEMINI_DIR",
+        "PROMPTYQ_T3_DIR",
+        "T3_USERDATA_DIR",
+        "PROMPTYQ_ANTIGRAVITY_DIR",
+        "PROMPTYQ_CURSOR_DIR",
+        "CURSOR_HOME",
+        "PROMPTYQ_GROK_DIR",
+        "GROK_HOME",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("PROMPTYQ_HOME", str(fake_home / ".promptyq"))
+
+    # 1. Claude Code (scratch workspace + subagent excluded)
+    claude_dir = fake_home / ".claude" / "projects" / "-scratch"
+    claude_dir.mkdir(parents=True)
+    claude_file = claude_dir / "claude-sess-1.jsonl"
+    claude_file.write_text(
+        json.dumps({
+            "type": "user",
+            "sessionId": "claude-sess-1",
+            "cwd": str(fake_home / "Library/Application Support/Claude/scratch-workspaces/u/p/scratch-2026-12-29-abc123"),
+            "timestamp": "2026-12-29T12:10:00Z",
+            "message": {"content": "<pasted_content id=\"x\">Write a FastAPI health check endpoint</pasted_content>"},
+        }) + "\n",
+        encoding="utf-8",
+    )
+    sub_claude = claude_dir / "subagents" / "agent-sub.jsonl"
+    sub_claude.parent.mkdir(parents=True)
+    sub_claude.write_text(
+        json.dumps({"type": "user", "sessionId": "sub-only", "message": {"content": "Internal subagent brief"}}) + "\n",
+        encoding="utf-8",
+    )
+
+    # 2. T3 Code + linked Antigravity ACP brain transcript for token enrichment
+    ag_conv_linked = "11111111-2222-3333-4444-555555555555"
+    t3_db = fake_home / ".t3" / "userdata" / "statev2.sqlite"
+    _seed_t3_db(t3_db, str(repo_dir), ag_conv_linked)
+    t3_ag_tr = (
+        fake_home
+        / ".t3"
+        / "userdata"
+        / "providers"
+        / "antigravity"
+        / "hash1"
+        / "antigravity-acp"
+        / "brain"
+        / ag_conv_linked
+        / ".system_generated"
+        / "logs"
+        / "transcript.jsonl"
+    )
+    t3_ag_tr.parent.mkdir(parents=True)
+    t3_ag_tr.write_text(
+        json.dumps({
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "created_at": "2026-12-29T11:50:10Z",
+            "model": "gemini-4-neon",
+            "input_tokens": 12000,
+            "cache_read_tokens": 9000,
+            "output_tokens": 450,
+        }) + "\n",
+        encoding="utf-8",
+    )
+
+    # 3. Standalone Antigravity CLI (`agy`) + subagent brain (0 USER_INPUT)
+    ag_standalone = (
+        fake_home
+        / ".gemini"
+        / "antigravity-cli"
+        / "brain"
+        / "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        / ".system_generated"
+        / "logs"
+        / "transcript.jsonl"
+    )
+    ag_standalone.parent.mkdir(parents=True)
+    ag_standalone.write_text(
+        "\n".join([
+            json.dumps({"step_index": 0, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": f"Active Workspaces:\n- {repo_dir}"}),
+            json.dumps({"step_index": 1, "source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": "2026-12-29T12:05:00Z", "content": "<USER_REQUEST>Add retry backoff to client.py</USER_REQUEST>"}),
+            json.dumps({"step_index": 2, "source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": "2026-12-29T12:05:05Z", "model": "gemini-4-neon", "input_tokens": 4000, "cache_read_tokens": 2000, "output_tokens": 300, "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest -q"}}]}),
+            json.dumps({"step_index": 3, "source": "MODEL", "type": "GENERIC", "created_at": "2026-12-29T12:05:08Z", "exit_code": 0, "content": "3 passed"}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    ag_sub_brain = (
+        fake_home / ".gemini" / "antigravity-cli" / "brain" / "sub-brain-only" / ".system_generated" / "logs" / "transcript.jsonl"
+    )
+    ag_sub_brain.parent.mkdir(parents=True)
+    ag_sub_brain.write_text(json.dumps({"step_index": 0, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "subagent"}) + "\n", encoding="utf-8")
+
+    # 4. Codex CLI
+    codex_file = fake_home / ".codex" / "sessions" / "2026" / "12" / "29" / "rollout-codex-1.jsonl"
+    codex_file.parent.mkdir(parents=True)
+    codex_file.write_text(
+        "\n".join([
+            json.dumps({"type": "session_meta", "payload": {"id": "codex-sess-1", "cwd": str(repo_dir)}}),
+            json.dumps({"type": "event_msg", "payload": {"type": "user_message", "message": "Audit SQL queries for injection"}}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+
+    # 5. Cursor IDE (`agent-transcripts`, excluding `subagents`)
+    slug = str(repo_dir).lstrip("/").replace("/", "-")
+    cursor_file = fake_home / ".cursor" / "projects" / slug / "agent-transcripts" / "cur-uuid-1" / "cur-uuid-1.jsonl"
+    cursor_file.parent.mkdir(parents=True)
+    cursor_file.write_text(
+        "\n".join([
+            json.dumps({"role": "user", "message": {"content": [{"type": "text", "text": "<timestamp>now</timestamp>\n<user_query>\nRefactor auth middleware\n</user_query>"}]}}),
+            json.dumps({"role": "assistant", "message": {"content": [{"type": "text", "text": "Done."}, {"type": "tool_use", "name": "StrReplace", "input": {"path": "src/auth.ts"}}, {"type": "tool_use", "name": "Shell", "input": {"command": "npx vitest run"}}]}}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+
+    # 6. Gemini CLI
+    gem_file = fake_home / ".gemini" / "tmp" / "proj1" / "chats" / "session-gem-1.json"
+    gem_file.parent.mkdir(parents=True)
+    gem_file.write_text(
+        json.dumps({
+            "sessionId": "gem-sess-1",
+            "cwd": str(repo_dir),
+            "messages": [{"id": "g1", "type": "user", "content": "Optimize SQLite index on events"}],
+        }),
+        encoding="utf-8",
+    )
+
+    # 7. Grok CLI (`updates.jsonl` + `summary.json` + `signals.json`)
+    grok_dir = fake_home / ".grok" / "sessions" / "enc-proj" / "grok-uuid-1"
+    grok_dir.mkdir(parents=True)
+    (grok_dir / "summary.json").write_text(
+        json.dumps({"session_id": "grok-uuid-1", "cwd": str(repo_dir), "title": "Add rate limiter", "model": "grok-code-1"}),
+        encoding="utf-8",
+    )
+    (grok_dir / "updates.jsonl").write_text(
+        "\n".join([
+            json.dumps({"timestamp": 1767010000, "method": "session/update", "params": {"update": {"sessionUpdate": "user_message_chunk", "content": {"text": "Add rate limiter "}}}}),
+            json.dumps({"timestamp": 1767010001, "method": "session/update", "params": {"update": {"sessionUpdate": "user_message_chunk", "content": {"text": "to /login"}}}}),
+            json.dumps({"timestamp": 1767010005, "method": "session/update", "params": {"update": {"sessionUpdate": "tool_call", "title": "edit_file", "input": {"path": "auth.py"}}}}),
+            json.dumps({"timestamp": 1767010008, "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "Rate limiter added."}}}}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    (grok_dir / "signals.json").write_text(json.dumps({"input_tokens": 2200, "output_tokens": 310, "cache_read_tokens": 1100}), encoding="utf-8")
+
+    # Discover across all 7 agents!
+    catalog = discover_sessions(days=365, limit=50, home_dir=fake_home)
+    agents_by_id = {a["id"]: a for a in catalog["agents"]}
+    for aid in ("claude", "t3code", "antigravity", "codex", "cursor", "gemini", "grok"):
+        assert agents_by_id[aid]["detected"] is True, f"agent {aid} not detected"
+        assert agents_by_id[aid]["session_count"] >= 1, f"agent {aid} has 0 sessions"
+
+    # Verify subagent & imported sessions were NOT leaked, and scratch sessions map to General / Scratch
+    sids = {s["session_id"] for s in catalog["sessions"]}
+    assert "t3:thr-main" in sids
+    assert "t3:thr-scratch" in sids
+    assert "t3:thread:subagent:abc" not in sids
+    assert "t3:import:claudeAgent:old" not in sids
+    assert f"ag:{ag_conv_linked}" not in sids  # linked to T3 -> not duplicated under standalone antigravity!
+    assert "ag:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" in sids
+    assert "ag:sub-brain-only" not in sids
+    assert "cursor:cur-uuid-1" in sids
+    assert "grok:grok-uuid-1" in sids
+
+    by_sid = {s["session_id"]: s for s in catalog["sessions"]}
+    assert by_sid["claude-sess-1"]["project_id"] == GENERAL_SCRATCH_PROJECT_ID
+    assert by_sid["claude-sess-1"]["is_scratch"] is True
+    assert "<pasted_content" not in by_sid["claude-sess-1"]["title"]
+    assert by_sid["t3:thr-scratch"]["project_id"] == GENERAL_SCRATCH_PROJECT_ID
+
+    # Verify T3 Code extraction enriches Antigravity token usage AND redacts secrets!
+    t3_events, t3_meta = extract_t3code_session_events(t3_db, "t3:thr-main", user_id="u1", home_dir=fake_home)
+    assert t3_meta["project"]["name"] == "demo-repo"
+    types = {e["event_type"] for e in t3_events}
+    assert {"prompt_submitted", "response_received", "file_edited", "test_run", "subagent_stopped", "turn_completed"} <= types
+    prompt_ev = next(e for e in t3_events if e["event_type"] == "prompt_submitted")
+    assert "sk-ant-secret12345678901234567890" not in prompt_ev["payload"]["prompt"]
+    turn_ev = next(e for e in t3_events if e["event_type"] == "turn_completed")
+    assert turn_ev["payload"]["tokens_in"] == 12000
+    assert turn_ev["payload"]["cache_read_tokens"] == 9000
+
+    # Verify Grok extraction coalesces streamed user chunks + signals.json usage
+    g_events, g_meta = extract_grok_session_events(grok_dir, user_id="u1", home_dir=fake_home)
+    assert g_meta["agent"] == "grok"
+    g_prompt = next(e for e in g_events if e["event_type"] == "prompt_submitted")
+    assert g_prompt["payload"]["prompt"] == "Add rate limiter to /login"
+    assert any(e["event_type"] == "turn_completed" and e["payload"]["tokens_in"] == 2200 for e in g_events)
+
+    # Verify evaluate_session_local spools events for T3, Cursor, Grok, and scratch Claude sessions
+    spool = SpoolDB(fake_home / ".promptyq" / "spool.sqlite3")
+    res_t3 = evaluate_session_local(agent="t3code", session_id="t3:thr-main", flush=False, home_dir=fake_home, spool=spool)
+    assert res_t3["ok"] is True
+    assert res_t3["prompts_count"] == 1
+    assert res_t3["events_queued"] == len(t3_events)
+
+    res_cur = evaluate_session_local(agent="cursor", session_id="cursor:cur-uuid-1", flush=False, home_dir=fake_home, spool=spool)
+    assert res_cur["ok"] is True
+    assert res_cur["prompts_count"] == 1
+
+    res_scratch = evaluate_session_local(agent="claude", session_id="claude-sess-1", flush=False, home_dir=fake_home, spool=spool)
+    assert res_scratch["ok"] is True
+    assert res_scratch["project_id"] == GENERAL_SCRATCH_PROJECT_ID
+
+    # Verify CLI subcommands (`pq agents`, `pq sessions`, `pq evaluate-session`)
+    assert cli_main(["agents", "--home-dir", str(fake_home), "--days", "365", "--json"]) == 0
+    assert cli_main(["sessions", "--home-dir", str(fake_home), "--days", "365", "--include-agents", "--json"]) == 0
+    assert cli_main(["evaluate-session", "--agent", "grok", "--session-id", "grok:grok-uuid-1", "--home-dir", str(fake_home), "--no-flush", "--json"]) == 0
+
+
+def test_cursor_grok_hooks_and_antigravity_statusline_and_grok_manifest(tmp_path: Path) -> None:
+    fake_home = tmp_path / "h"
+    fake_home.mkdir()
+
+    res = install_hooks(("cursor", "grok"), home_dir=fake_home, pq_cmd="pq")
+    assert res["cursor"]["status"] == "installed"
+    assert res["grok"]["status"] == "installed"
+    chk = check_hooks_installed(("cursor", "grok"), home_dir=fake_home)
+    assert chk["cursor"]["installed"] is True
+    assert chk["grok"]["installed"] is True
+    cur_doc = json.loads((fake_home / ".cursor" / "hooks.json").read_text(encoding="utf-8"))
+    assert cur_doc["version"] == 1
+    assert "beforeSubmitPrompt" in cur_doc["hooks"]
+
+    unres = uninstall_hooks(("cursor", "grok"), home_dir=fake_home)
+    assert unres["cursor"]["removed"] > 0
+    assert unres["grok"]["removed"] > 0
+
+    ag_sl = install_antigravity_statusline(home_dir=fake_home, pq_cmd="pq")
+    assert ag_sl["status"] == "installed"
+    assert check_antigravity_statusline(home_dir=fake_home)["installed"] is True
+
+    # Verify .grok-plugin/marketplace.json exists and matches package version
+    repo_root = Path(__file__).resolve().parents[1]
+    grok_mkt = json.loads((repo_root / ".grok-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+    assert grok_mkt["name"] == "promptyq"
+    assert grok_mkt["plugins"][0]["version"] == "3.4.0"
+
+
+def test_mini_loopback_bridge_local_sessions_and_csrf(tmp_path: Path, monkeypatch) -> None:
+    fake_home = tmp_path / "bridgehome"
+    grok_dir = fake_home / ".grok" / "sessions" / "p" / "s1"
+    grok_dir.mkdir(parents=True)
+    (grok_dir / "summary.json").write_text(json.dumps({"session_id": "s1", "cwd": "", "title": "Bridge test"}), encoding="utf-8")
+    (grok_dir / "chat_history.jsonl").write_text(json.dumps({"type": "User", "content": "Hello bridge"}) + "\n", encoding="utf-8")
+    monkeypatch.setenv("PROMPTYQ_HOME", str(fake_home / ".promptyq"))
+
+    bridge = MiniLoopbackBridge("https://v3.92-5-14-65.sslip.io", home_dir=fake_home, token="")
+    url = bridge.start()
+    try:
+        with urllib.request.urlopen(f"{url}/api/v3/me/local-sessions?days=365", timeout=5) as resp:
+            assert resp.status == 200
+            data = json.loads(resp.read().decode("utf-8"))
+            assert any(s["session_id"] == "grok:s1" for s in data["sessions"])
+
+        # POST without CSRF header must be rejected with 403
+        req_no_csrf = urllib.request.Request(
+            f"{url}/api/v3/me/local-evaluate-session",
+            data=json.dumps({"agent": "grok", "session_id": "grok:s1"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            urllib.request.urlopen(req_no_csrf, timeout=5)
+            assert False, "Expected 403 without X-PromptyQ-CSRF header"
+        except urllib.error.HTTPError as err:
+            assert err.code == 403
+        # Proxied POST without CSRF header must ALSO be rejected with 403
+        req_proxy_no_csrf = urllib.request.Request(
+            f"{url}/api/v3/me/projects/tracking",
+            data=json.dumps({"project_id": "p1", "enabled": True}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            urllib.request.urlopen(req_proxy_no_csrf, timeout=5)
+            assert False, "Expected 403 on proxied POST without X-PromptyQ-CSRF header"
+        except urllib.error.HTTPError as err:
+            assert err.code == 403
+
+        # DNS rebinding check: non-loopback Host header rejected with 403
+        req_bad_host = urllib.request.Request(
+            f"{url}/api/v3/me/local-sessions",
+            headers={"Host": "evil.example.com:8765"},
+            method="GET",
+        )
+        try:
+            urllib.request.urlopen(req_bad_host, timeout=5)
+            assert False, "Expected 403 for non-loopback Host header"
+        except urllib.error.HTTPError as err:
+            assert err.code == 403
+    finally:
+        bridge.stop()
+
+
+def test_registry_preserves_evaluated_sessions_and_cursor_hook_mapping(tmp_path: Path, monkeypatch) -> None:
+    from promptyq_client.pq_hooks import _canonical_event_type
+    from promptyq_client.pq_projects import load_projects_registry, save_projects_registry
+
+    fake_home = tmp_path / "home_reg"
+    monkeypatch.setenv("PROMPTYQ_HOME", str(fake_home / ".promptyq"))
+    save_projects_registry(
+        {
+            "opt_in_only": True,
+            "active_project_id": "general-scratch",
+            "active_session_id": "t3:thr-1",
+            "active_agent": "t3code",
+            "evaluated_sessions": {
+                "t3:thr-1": {
+                    "session_id": "t3:thr-1",
+                    "agent": "t3code",
+                    "project_id": "general-scratch",
+                    "project_name": "General / Scratch",
+                    "title": "Test thread",
+                    "evaluated_at": "2026-12-29T12:00:00Z",
+                }
+            },
+            "projects": {},
+        },
+        home_dir=fake_home,
+    )
+    loaded = load_projects_registry(home_dir=fake_home)
+    assert loaded.get("active_session_id") == "t3:thr-1"
+    assert loaded.get("active_agent") == "t3code"
+    assert "t3:thr-1" in (loaded.get("evaluated_sessions") or {})
+
+    assert _canonical_event_type("cursor", "beforeSubmitPrompt") == "prompt_submitted"
+    assert _canonical_event_type("cursor", "beforeToolUse") == "tool_started"
+    assert _canonical_event_type("cursor", "stop") == "response_received"
+    assert _canonical_event_type("cursor", "sessionEnd") == "session_ended"

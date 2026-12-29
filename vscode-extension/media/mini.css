@@ -953,6 +953,80 @@ input:focus-visible {
   gap: 4px;
 }
 
+.mini-session-drawer {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--pq-border);
+  background: var(--pq-card-bg, var(--pq-bg));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mini-agent-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.mini-agent-chip {
+  border: 1px solid var(--pq-border);
+  background: transparent;
+  color: var(--pq-muted);
+  border-radius: 999px;
+  padding: 2px 7px;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mini-agent-chip.is-active {
+  background: var(--vscode-button-background, #0e639c);
+  color: var(--vscode-button-foreground, #ffffff);
+  border-color: transparent;
+}
+
+.mini-sessions-list {
+  max-height: 200px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mini-session-row {
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--pq-border);
+  background: transparent;
+  color: var(--pq-fg);
+  border-radius: 6px;
+  padding: 5px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  cursor: pointer;
+}
+
+.mini-session-row.is-active {
+  border-color: var(--pq-good, #4ea885);
+}
+
+.mini-session-title {
+  font-size: 11px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mini-session-meta {
+  font-size: 10px;
+  color: var(--pq-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .mini-live-dot,
   .mini-icon-btn.is-spinning {

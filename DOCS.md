@@ -1,8 +1,8 @@
-# PromptyQ Documentation (`promptyq-client` v3.3.11)
+# PromptyQ Documentation (`promptyq-client` v3.4.0)
 
 > **Live Web Docs & Interactive Reference:** [https://v3.92-5-14-65.sslip.io/docs](https://v3.92-5-14-65.sslip.io/docs)
 
-**PromptyQ** is a calm, privacy-first coaching and telemetry thin client for AI-assisted engineering across **Claude Code**, **Codex CLI**, **Gemini CLI**, **T3 Code**, and **VS Code / Cursor / Windsurf**. Everything that reads your repository, git working tree, or local agent transcripts lives in this MIT-licensed, zero-dependency Python 3.10+ repository.
+**PromptyQ** is a calm, privacy-first coaching and telemetry thin client for AI-assisted engineering across **Claude Code**, **T3 Code**, **Antigravity (`agy` / IDE)**, **Codex CLI**, **Cursor**, **Gemini CLI**, **Grok CLI (`grok-build`)**, and **VS Code / Windsurf**. Everything that reads your repository, git working tree, or local agent transcripts lives in this MIT-licensed, zero-dependency Python 3.10+ repository.
 
 ---
 
@@ -131,10 +131,13 @@ set -g status-right-length 100
 set -g status-right '#(pq statusline --plain)'
 ```
 
-### T3 Code, macOS Floating Drawer & VS Code / Cursor / Windsurf
+### T3 Code, Antigravity, Cursor, Grok CLI & Cross-Platform Side Panel (macOS & Windows)
 
-- **macOS `PromptyQ.app` (`pq mini`)**: ~2 MB native Swift/AppKit floating collapsible right-edge drawer (`⌘⇧P`) that auto-syncs with your active repository alongside full-screen **T3 Code**, **Cursor**, **VS Code**, **Ghostty**, and **iTerm2**.
-- **VS Code / Cursor / Windsurf Extension (`vscode-extension/`)**: Passive IDE LSP bridge and Cockpit HUD (`promptyq.promptyq-vscode`) that tracks diagnostics and project context alongside your CLI agents.
+- **Agent → Session Selector (`PromptyQ.app` on macOS, `pq mini` on Windows/Linux, and IDE Sidebar):** Click the top header pill in the Side Panel to filter by detected coding agent (**Claude Code**, **T3 Code**, **Antigravity**, **Codex CLI**, **Cursor**, **Gemini CLI**, **Grok CLI**) and pick any recent session to evaluate on demand — including **folderless / scratch chats** mapped cleanly to `General / Scratch`. The repository folder picker remains available inside a collapsible secondary drawer.
+- **T3 Code + Antigravity ACP:** Reads `~/.t3/userdata/statev2.sqlite` strictly read-only (`mode=ro`) and automatically enriches T3 turns backed by Antigravity ACP with exact input/output/KV-cache token metrics from the linked `transcript.jsonl`. Standalone Antigravity (`agy` / IDE) sessions are discovered without duplicating T3-linked brains, and `pq init` wires `agy`'s native `statusLine` (`~/.gemini/antigravity-cli/settings.json`).
+- **Cursor & Grok CLI (`grok-build`):** `pq init` supports Cursor hooks (`~/.cursor/hooks.json`) and Grok CLI hooks (`~/.grok/hooks/promptyq.json`) plus the native `.grok-plugin/marketplace.json` plugin manifest.
+- **Windows Side Panel (`pq mini`):** On Windows (and Linux), `pq mini` starts a loopback-only (`127.0.0.1`) same-origin bridge (`MiniLoopbackBridge`) and opens a slim Edge/Chrome `--app` side window so local Agent → Session discovery and 1-click evaluation work identically to native macOS `PromptyQ.app` with strict CSP intact.
+- **VS Code / Cursor / Antigravity / Windsurf Extension (`vscode-extension/`):** Native sidebar extension (`promptyq.promptyq-vscode`) includes the Agent → Session drawer alongside passive IDE diagnostics.
 
 ---
 
@@ -175,7 +178,10 @@ Your rolling **Craft Score** synthesizes five observable engineering habits from
 
 | Command | Description |
 | --- | --- |
-| `pq init [--server <url>] [--local] [--agents claude,codex,gemini]` | Install hooks, `/pq` + `/pq-bar` + `/pq-audit` commands, Claude `statusLine`, save server URL, and provision zero-signup anonymous auth |
+| `pq init [--server <url>] [--local] [--agents claude,codex,gemini,cursor,grok]` | Install hooks, `/pq` + `/pq-bar` + `/pq-audit` commands, Claude & Antigravity `statusLine`, save server URL, and provision zero-signup anonymous auth |
+| `pq agents [--days 30] [--json]` | Detect installed/active coding agents (Claude, T3 Code, Antigravity, Codex, Cursor, Gemini, Grok) |
+| `pq sessions [--agent <id>] [--days 90] [--limit 80] [--json]` | List recent local sessions across detected agents, including `General / Scratch` folderless chats |
+| `pq evaluate-session --session-id <id> [--agent <id>] [--json]` | Ingest, redact, upload, and immediately score one selected session on demand |
 | `pq enable [path] [--fresh \| --import-history] [--json]` | Opt a repository into tracking (imports last 14 days by default; `--fresh` bookmarks at EOF) |
 | `pq disable [path]` | Pause tracking for a repository |
 | `pq score [--project <id>] [--days 14] [--json]` | Print live Craft Score, Efficiency, 5 Core Habits, Project Mastery, Active Domains, and Context Polluted alerts |
@@ -188,7 +194,7 @@ Your rolling **Craft Score** synthesizes five observable engineering habits from
 | `pq flush [--clear]` | Upload buffered redacted events from `~/.promptyq/spool.sqlite3` (or clear local spool) |
 | `pq projects [--enabled-only]` | List opted-in and detected repositories |
 | `pq status` | Show client version, server `/healthz`, latest version check, hooks, spool depth, and tracked repos |
-| `pq mini [--no-open]` | Launch native `PromptyQ.app` on macOS or open `<server_url>/mini?project=<id>` |
+| `pq mini [--bridge] [--port <n>] [--session <id>] [--no-open]` | Launch native `PromptyQ.app` on macOS or loopback-bridged Edge/Chrome side window on Windows/Linux with Agent → Session picker |
 | `pq login [--server <url>] [--token <tok>]` | Open browser sign-in or store a bearer token in `~/.promptyq/config.json` (`0600`) |
 | `pq config [show\|get\|set\|set-url\|unset]` | Read or write `~/.promptyq/config.json` (`0600`) |
 | `pq telemetry [status\|on\|off]` | Show or toggle optional install/client telemetry (GDPR opt-out) |

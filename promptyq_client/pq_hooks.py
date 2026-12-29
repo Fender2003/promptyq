@@ -73,10 +73,28 @@ GEMINI_HOOK_EVENTS: Tuple[str, ...] = (
     "SessionEnd",
 )
 
+CURSOR_HOOK_EVENTS: Tuple[str, ...] = (
+    "beforeSubmitPrompt",
+    "beforeToolUse",
+    "stop",
+    "sessionEnd",
+)
+
+GROK_HOOK_EVENTS: Tuple[str, ...] = (
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "Stop",
+    "SubagentStop",
+    "SessionEnd",
+)
+
 AGENT_HOOK_EVENTS: Dict[str, Tuple[str, ...]] = {
     "claude": CLAUDE_HOOK_EVENTS,
     "codex": CODEX_HOOK_EVENTS,
     "gemini": GEMINI_HOOK_EVENTS,
+    "cursor": CURSOR_HOOK_EVENTS,
+    "grok": GROK_HOOK_EVENTS,
 }
 
 _MATCHER_EVENTS = {"PreToolUse", "PostToolUse", "PermissionRequest", "BeforeTool", "AfterTool"}
@@ -85,6 +103,10 @@ _PROVIDER_BY_AGENT = {
     "claude": "claude_code",
     "codex": "openai_codex",
     "gemini": "google_gemini",
+    "cursor": "cursor_ide",
+    "grok": "xai_grok",
+    "t3code": "t3_code",
+    "antigravity": "google_antigravity",
 }
 
 _MEMORY_FILENAMES = ("CLAUDE.md", "AGENTS.md", "GEMINI.md", ".claude/CLAUDE.md")
@@ -873,15 +895,19 @@ def _canonical_event_type(agent: str, hook_event: str) -> str:
     mapping = {
         "UserPromptSubmit": "prompt_submitted",
         "BeforeAgent": "prompt_submitted",
+        "beforeSubmitPrompt": "prompt_submitted",
         "BeforeModel": "turn_started",
         "PreToolUse": "tool_started",
         "BeforeTool": "tool_started",
+        "beforeToolUse": "tool_started",
         "PostToolUse": "tool_completed",
         "AfterTool": "tool_completed",
         "Stop": "response_received",
         "AfterAgent": "response_received",
+        "stop": "response_received",
         "SessionStart": "session_started",
         "SessionEnd": "session_ended",
+        "sessionEnd": "session_ended",
         "PermissionRequest": "permission_request",
         "SubagentStart": "subagent_started",
         "SubagentStop": "subagent_stopped",
@@ -1025,7 +1051,7 @@ def process_hook_event(
     store = spool or SpoolDB()
     cfg = load_config()
 
-    is_prompt = hook_event in {"UserPromptSubmit", "BeforeAgent"}
+    is_prompt = hook_event in {"UserPromptSubmit", "BeforeAgent", "beforeSubmitPrompt"}
     turn_index = store.next_turn_index(session_id, increment=is_prompt)
 
     tool_name = str(_first(payload, "tool_name", "toolName", "name") or "")
@@ -1123,7 +1149,7 @@ def process_hook_event(
         if combined_attachments:
             event_payload["attachments"] = combined_attachments
 
-    if hook_event in {"Stop", "AfterAgent"}:
+    if hook_event in {"Stop", "AfterAgent", "stop"}:
         event_payload["text"] = assistant_text
         event_payload["assistant_text"] = assistant_text
         event_payload["code_blocks"] = []
@@ -1212,7 +1238,7 @@ def process_hook_event(
                 tree = snapshot_tree(cwd)
                 if tree:
                     store.set_snapshot(session_id, tree)
-            elif hook_event in {"Stop", "AfterAgent"}:
+            elif hook_event in {"Stop", "AfterAgent", "stop"}:
                 base = store.pop_snapshot(session_id)
                 head = snapshot_tree(cwd) if base else None
                 diff = diff_payload(cwd, base, head, include_patch=(diff_mode != "stats")) if base and head else None
@@ -1285,6 +1311,10 @@ def agent_config_path(agent: str, *, home_dir: Optional[Path] = None) -> Path:
         return home / ".codex" / "hooks.json"
     if agent == "gemini":
         return home / ".gemini" / "settings.json"
+    if agent == "cursor":
+        return home / ".cursor" / "hooks.json"
+    if agent == "grok":
+        return home / ".grok" / "hooks" / "promptyq.json"
     raise ValueError(f"unsupported agent: {agent}")
 
 
@@ -1322,6 +1352,8 @@ def _has_any_promptyq_hook(entry: Any) -> bool:
 
 
 def _build_hook_wrapper(agent: str, event_name: str, pq_cmd: str) -> Dict[str, Any]:
+    if agent == "cursor":
+        return {"command": f"{pq_cmd} hook --agent cursor --event {event_name}"}
     hook_leaf = {
         "type": "command",
         "command": f"{pq_cmd} hook --agent {agent} --event {event_name}",
@@ -1396,6 +1428,8 @@ def install_hooks(
         if not isinstance(hooks_map, dict):
             hooks_map = {}
             existing_data["hooks"] = hooks_map
+        if agent == "cursor" and "version" not in existing_data:
+            existing_data["version"] = 1
 
         added = 0
         updated = 0
@@ -1818,6 +1852,83 @@ def install_claude_statusline(
     }
 
 
+def install_antigravity_statusline(
+    *,
+    home_dir: Optional[Path] = None,
+    dry_run: bool = False,
+    pq_cmd: Optional[str] = None,
+    force: bool = False,
+) -> Dict[str, Any]:
+    """Non-destructively configure Antigravity CLI (`agy`) native ``statusLine``."""
+    resolved_cmd = pq_cmd or _resolve_pq_cmd()
+    home = (home_dir or Path.home()).expanduser()
+    cfg_file = home / ".gemini" / "antigravity-cli" / "settings.json"
+    desired = {
+        "type": "command",
+        "command": f"{resolved_cmd} statusline --agent antigravity",
+        "stack_with_default": True,
+    }
+
+    existing_data: Dict[str, Any] = {}
+    existed = cfg_file.is_file()
+    if existed:
+        raw_text = cfg_file.read_text(encoding="utf-8")
+        parsed = json.loads(raw_text) if raw_text.strip() else {}
+        if not isinstance(parsed, dict):
+            raise ValueError(f"{cfg_file} must contain a JSON object")
+        existing_data = parsed
+
+    current = existing_data.get("statusLine")
+    if current is not None and not _is_promptyq_statusline(current) and not force:
+        return {
+            "config_path": str(cfg_file),
+            "status": "preserved_custom",
+            "statusLine": current,
+            "dry_run": dry_run,
+        }
+    if current == desired:
+        return {
+            "config_path": str(cfg_file),
+            "status": "unchanged",
+            "statusLine": desired,
+            "dry_run": dry_run,
+        }
+
+    existing_data["statusLine"] = desired
+    if not dry_run:
+        cfg_file.parent.mkdir(parents=True, exist_ok=True)
+        if existed:
+            backup_file = Path(f"{cfg_file}.bak")
+            if not backup_file.exists():
+                shutil.copy2(cfg_file, backup_file)
+        cfg_file.write_text(json.dumps(existing_data, indent=2) + "\n", encoding="utf-8")
+
+    return {
+        "config_path": str(cfg_file),
+        "status": "would_update" if dry_run else ("updated" if current is not None else "installed"),
+        "statusLine": desired,
+        "dry_run": dry_run,
+    }
+
+
+def check_antigravity_statusline(*, home_dir: Optional[Path] = None) -> Dict[str, Any]:
+    home = (home_dir or Path.home()).expanduser()
+    cfg_file = home / ".gemini" / "antigravity-cli" / "settings.json"
+    if not cfg_file.is_file():
+        return {"config_path": str(cfg_file), "installed": False, "custom": False}
+    try:
+        data = json.loads(cfg_file.read_text(encoding="utf-8"))
+        cur = data.get("statusLine") if isinstance(data, dict) else None
+    except Exception:
+        cur = None
+    is_pq = _is_promptyq_statusline(cur)
+    return {
+        "config_path": str(cfg_file),
+        "installed": is_pq,
+        "custom": cur is not None and not is_pq,
+    }
+
+
 def uninstall_claude_statusline(
     *,
     home_dir: Optional[Path] = None,
@@ -1924,6 +2035,12 @@ _PHASE_TO_EVENT: Dict[Tuple[str, str], str] = {
     ("gemini", "pre"): "BeforeTool",
     ("gemini", "post"): "AfterTool",
     ("gemini", "turn"): "AfterAgent",
+    ("cursor", "pre"): "beforeToolUse",
+    ("cursor", "post"): "stop",
+    ("cursor", "turn"): "stop",
+    ("grok", "pre"): "PreToolUse",
+    ("grok", "post"): "PostToolUse",
+    ("grok", "turn"): "Stop",
 }
 
 

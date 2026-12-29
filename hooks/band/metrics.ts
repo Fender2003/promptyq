@@ -69,7 +69,26 @@ const cleanText = (v: unknown, maxLen = 120): string => {
 
 const normPath = (p: string): string => p.replace(/\\/g, '/').replace(/\/+$/, '')
 
+const SCRATCH_PATH_HINTS = [
+  '/application support/claude/scratch-workspaces',
+  '/appdata/roaming/claude/scratch-workspaces',
+  '/.t3/scratch',
+  '/tmp/',
+  '/private/tmp/',
+  '/var/folders/',
+]
+
+export function isScratchWorkspacePath(p: string): boolean {
+  const norm = normPath(p).toLowerCase()
+  if (!norm || norm === '/' || /^[a-z]:$/.test(norm)) return true
+  const trail = `${norm}/`
+  if (SCRATCH_PATH_HINTS.some(h => trail.includes(h))) return true
+  const leaf = norm.split('/').pop() ?? ''
+  return leaf.startsWith('scratch-') || leaf.startsWith('scratch_') || leaf === 'empty-window'
+}
+
 export const baseName = (p: string): string => {
+  if (isScratchWorkspacePath(p)) return 'General / Scratch'
   const cleaned = normPath(p)
   const last = cleaned.split('/').pop()
   return last && last.length > 0 ? last : cleaned
@@ -136,6 +155,18 @@ export function resolveProjectFromRegistry(rawJson: string, cwd: string): Projec
         name,
         path: rawPath,
         enabled: e.enabled === true,
+      }
+    }
+  }
+  if (!best && isScratchWorkspacePath(cwd)) {
+    const scratchRaw = (projects as Record<string, unknown>)['general-scratch']
+    if (scratchRaw && typeof scratchRaw === 'object') {
+      const se = scratchRaw as Record<string, unknown>
+      return {
+        id: 'general-scratch',
+        name: 'General / Scratch',
+        path: normPath(cwd),
+        enabled: se.enabled === true,
       }
     }
   }

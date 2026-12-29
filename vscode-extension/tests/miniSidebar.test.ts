@@ -2823,4 +2823,124 @@ describe("Zero-Clutter Coach View parsers, triggerServerRefresh & copyRewrite", 
     });
     expect(posted[posted.length - 1].state.mastery.details).toEqual(st.mastery.details);
   });
+
+  it("supports Agent -> Session discovery, 1-click session evaluation without forwarding untrusted --source, and clearSession", async () => {
+    const pqCalls: string[][] = [];
+    const fetchCalls: string[] = [];
+
+    const mockRunPqJson = vi.fn(async (args: string[]) => {
+      pqCalls.push(args);
+      if (args[0] === "sessions") {
+        return {
+          agents: [
+            { id: "t3code", label: "T3 Code", short_label: "T3", detected: true, session_count: 1 },
+            { id: "cursor", label: "Cursor", short_label: "Cursor", detected: true, session_count: 1 }
+          ],
+          sessions: [
+            {
+              session_id: "t3:thread-42",
+              agent: "t3code",
+              agent_label: "T3 Code",
+              project_id: "general-scratch",
+              project_name: "General / Scratch",
+              is_scratch: true,
+              title: "Fix T3 Code multi-agent session selector",
+              prompt_count: 9,
+              updated_at: "2026-12-29T16:00:00+00:00",
+              source_path: "/Users/dev/.t3/userdata/statev2.sqlite",
+              evaluated: false
+            }
+          ]
+        };
+      }
+      if (args[0] === "evaluate-session") {
+        return {
+          ok: true,
+          agent: "t3code",
+          session_id: "t3:thread-42",
+          project_id: "general-scratch",
+          project_name: "General / Scratch",
+          title: "Fix T3 Code multi-agent session selector",
+          prompts_count: 9
+        };
+      }
+      return null;
+    });
+
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      fetchCalls.push(url);
+      return new Response(
+        JSON.stringify({
+          project: { id: "general-scratch", name: "General / Scratch", tracked: true, agent: "T3 Code" },
+          coach_view: {
+            has_prompts: true,
+            overall_score: 86,
+            efficiency_score: 89,
+            waste_pct: 5,
+            prompts_today: 9,
+            prompts_total: 9,
+            window_days: 7,
+            categories: []
+          },
+          evaluated_sessions: [
+            {
+              session_id: "t3:thread-42",
+              agent: "t3code",
+              agent_label: "T3 Code",
+              project_id: "general-scratch",
+              project_name: "General / Scratch",
+              is_scratch: true,
+              title: "Fix T3 Code multi-agent session selector",
+              prompt_count: 9,
+              updated_at: "2026-12-29T16:00:00+00:00",
+              evaluated: true
+            }
+          ],
+          has_data: true
+        }),
+        { status: 200 }
+      );
+    });
+
+    const { host } = createHost({
+      tracked: false,
+      fetchImpl: mockFetch as unknown as typeof fetch,
+      runPqJson: mockRunPqJson
+    });
+    const posted: Array<{ type: "state"; state: MiniSidebarState }> = [];
+    const ctrl = new MiniSidebarController(host, (m) => posted.push(m));
+
+    await ctrl.handleMessage({ type: "listAgentsAndSessions" });
+    expect(pqCalls[0]).toEqual(["sessions", "--include-agents", "--days", "90", "--limit", "80", "--json"]);
+    const afterCatalog = posted[posted.length - 1].state;
+    expect(afterCatalog.detectedAgents?.map((a) => a.id)).toEqual(["t3code", "cursor"]);
+    expect(afterCatalog.availableSessions).toHaveLength(1);
+
+    await ctrl.handleMessage({
+      type: "selectSession",
+      sessionId: "t3:thread-42",
+      agent: "t3code",
+      sourcePath: "/etc/passwd", // Untrusted webview path MUST NOT be passed to --source
+      projectId: "general-scratch",
+      projectName: "General / Scratch",
+      title: "Fix T3 Code multi-agent session selector"
+    });
+
+    const evalCall = pqCalls.find((c) => c[0] === "evaluate-session");
+    expect(evalCall).toBeDefined();
+    expect(evalCall).toContain("--session-id=t3:thread-42");
+    expect(evalCall).toContain("--agent=t3code");
+    expect(evalCall?.some((a) => a.includes("--source") || a.includes("/etc/passwd"))).toBe(false);
+    expect(fetchCalls.some((u) => u.includes("session_id=t3%3Athread-42"))).toBe(true);
+
+    const afterSelect = posted[posted.length - 1].state;
+    expect(afterSelect.selectedSessionId).toBe("t3:thread-42");
+    expect(afterSelect.coachView.overall_score).toBe(86);
+
+    await ctrl.handleMessage({ type: "clearSession" });
+    const afterClear = posted[posted.length - 1].state;
+    expect(afterClear.selectedSessionId).toBeUndefined();
+    expect(fetchCalls[fetchCalls.length - 1]).not.toContain("session_id=");
+  });
 });

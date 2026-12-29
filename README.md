@@ -8,7 +8,7 @@
 
 > **Documentation:** Read the full local guide in **[DOCS.md](DOCS.md)** or browse the live web docs at **[https://v3.92-5-14-65.sslip.io/docs](https://v3.92-5-14-65.sslip.io/docs)**.
 
-> **Open-Core Architecture:** This repository contains **only** the auditable local client layer — CLI (`pq`, `pq-run`), Claude Code / Codex CLI / Gemini CLI hook shims, native Claude Code plugin (`.claude-plugin/` + `skills/`), PonyTail-style live bars (`pq bar`, `pq statusline`, `pq watch`, `pq tmux`), local transcript tailer, client-side secret redaction, native macOS `PromptyQ.app` floating drawer (`macos-mini/`), and the VS Code extension (`vscode-extension/`). The hosted evaluation & coaching engine is operated separately and is proprietary.
+> **Open-Core Architecture:** This repository contains **only** the auditable local client layer — CLI (`pq`, `pq-run`), multi-agent session discovery & hooks (**Claude Code**, **T3 Code**, **Antigravity**, **Codex CLI**, **Cursor**, **Gemini CLI**, **Grok CLI**), native Claude Code plugin (`.claude-plugin/` + `skills/`), Grok CLI plugin manifest (`.grok-plugin/`), PonyTail-style live bars (`pq bar`, `pq statusline`, `pq watch`, `pq tmux`), cross-platform loopback side-panel bridge (`pq_mini_bridge.py`), local transcript tailer, client-side secret redaction, native macOS `PromptyQ.app` floating drawer (`macos-mini/`), and the VS Code / Cursor / Antigravity / Windsurf extension (`vscode-extension/`). The hosted evaluation & coaching engine is operated separately and is proprietary.
 
 ---
 
@@ -68,6 +68,34 @@ Or download and run with options:
 .\install.ps1 -Server https://your-server.example.com
 # Uninstall (add -Purge to also delete %USERPROFILE%\.promptyq local data):
 .\install.ps1 -Uninstall
+```
+
+---
+
+## Agent → Session Selector & Multi-Agent Support (macOS & Windows)
+
+Instead of manually picking repository folders first, the **Side Panel** (macOS `PromptyQ.app`, Windows/Linux `pq mini`, and VS Code / Cursor / Antigravity IDE sidebar) automatically detects your installed coding agents and lets you click any recent session to evaluate it immediately — including **folderless / scratch chats** (grouped cleanly under `General / Scratch`):
+
+| Agent | Session Discovery (macOS & Windows) | Native Plugin / Bar UI |
+| --- | --- | --- |
+| **Claude Code / Desktop** | `~/.claude/projects/**/*.jsonl` (excludes subagent briefs; handles scratch workspaces) | Native AbovePrompt Band + Capu plugin (`.claude-plugin/`) & `statusLine` |
+| **T3 Code** | `~/.t3/userdata/statev2.sqlite` (read-only) + Antigravity ACP token/cache enrichment | Cross-platform Side Panel (`pq mini` / `PromptyQ.app`) |
+| **Antigravity (`agy` / IDE)** | `~/.gemini/antigravity*/brain/*/transcript.jsonl` | Native `agy` CLI `statusLine` (`pq statusline --agent antigravity`) & IDE sidebar |
+| **Codex CLI** | `~/.codex/sessions/**/rollout-*.jsonl` & `archived_sessions/` | Hooks (`~/.codex/hooks.json`) + `pq watch` / `pq tmux` |
+| **Cursor** | `~/.cursor/projects/<slug>/agent-transcripts/<uuid>/*.jsonl` (handles `empty-window`) | Hooks (`~/.cursor/hooks.json`) + IDE sidebar extension (`vscode-extension/`) |
+| **Gemini CLI** | `~/.gemini/tmp/**/chats/session-*.json(l)` | Hooks (`~/.gemini/settings.json`) + `pq watch` / `pq tmux` |
+| **Grok CLI (`grok-build`)** | `~/.grok/sessions/*/*/{updates,chat_history}.jsonl` | Plugin manifest (`.grok-plugin/`) + hooks (`~/.grok/hooks/promptyq.json`) |
+
+```bash
+# Detect installed agents and list recent sessions across all 7 agents
+pq agents
+pq sessions --days 30
+
+# Evaluate a specific session directly (works for T3 Code, Cursor, Antigravity, Grok, and scratch chats)
+pq evaluate-session --agent t3code --session-id <session_id>
+
+# Launch Side Panel (native PromptyQ.app on macOS, loopback app window on Windows/Linux)
+pq mini
 ```
 
 ---
@@ -148,7 +176,10 @@ Full documentation with metric explanations and agent setup lives in **[DOCS.md]
 
 | Command | Description |
 | --- | --- |
-| `pq init [--server <url>] [--agents claude,codex,gemini]` | Install hooks, `/pq` + `/pq-bar` + `/pq-audit` commands, Claude `statusLine`, and save server URL |
+| `pq init [--server <url>] [--agents claude,codex,gemini,cursor,grok]` | Install hooks, `/pq` + `/pq-bar` + `/pq-audit` commands, Claude & Antigravity `statusLine`, and save server URL |
+| `pq agents [--days 30] [--json]` | Detect installed/active coding agents (Claude, T3 Code, Antigravity, Codex, Cursor, Gemini, Grok) |
+| `pq sessions [--agent <id>] [--days 90] [--limit 80] [--json]` | List recent sessions across detected agents, including `General / Scratch` folderless chats |
+| `pq evaluate-session --session-id <id> [--agent <id>] [--json]` | Ingest, redact, upload, and immediately score one selected session on demand |
 | `pq enable [path] [--fresh \| --import-history] [--json]` | Opt a repository into tracking (imports last 14 days by default; `--fresh` bookmarks at EOF) |
 | `pq disable [path]` | Pause tracking for a repository |
 | `pq score [--project <id>] [--days 14] [--json]` | Display live Craft Score, Efficiency, 5 Core Habits, Project Mastery & Context Polluted alerts |
@@ -163,7 +194,7 @@ Full documentation with metric explanations and agent setup lives in **[DOCS.md]
 | `pq flush [--clear]` | Flush buffered redacted events from `~/.promptyq/spool.sqlite3` to server (or clear spool) |
 | `pq run -- <cmd>` | Run a command through `pq-run` (error-preserving output distiller + raw log receipt) |
 | `pq hook <agent> <event>` | Failsafe agent hook entrypoint (reads stdin JSON, always exits `0`) |
-| `pq mini` | Launch native `PromptyQ.app` on macOS or open `<server_url>/mini?project=<id>` |
+| `pq mini [--bridge] [--port <n>] [--session <id>]` | Launch native `PromptyQ.app` on macOS or loopback-bridged side window on Windows/Linux with Agent → Session picker |
 | `pq update [--check] [--server <url>] [--yes]` | Compare semver against `<server_url>/api/v3/client/version` and run safe local fast-forward update |
 | `pq config [show\|get\|set\|unset]` | Read/write `~/.promptyq/config.json` (`0600`) |
 | `pq telemetry [status\|on\|off]` | Show or toggle optional client/install telemetry (GDPR opt-out) |
@@ -173,8 +204,9 @@ Full documentation with metric explanations and agent setup lives in **[DOCS.md]
 
 ## Repository Layout
 
-- `promptyq_client/` — Pure Python 3.10+ stdlib thin client (`cli.py`, `pq_hooks.py`, `pq_tailer.py`, `pq_run.py`, `pq_projects.py`, `git_snapshot.py`, `bootstrap_app.py`)
+- `promptyq_client/` — Pure Python 3.10+ stdlib thin client (`cli.py`, `pq_sessions.py`, `pq_mini_bridge.py`, `pq_hooks.py`, `pq_tailer.py`, `pq_run.py`, `pq_projects.py`, `git_snapshot.py`, `bootstrap_app.py`)
 - `.claude-plugin/`, `hooks/band/`, & `skills/` — Native Claude Desktop & Claude Code plugin manifest (`plugin.json`, `marketplace.json`), AbovePrompt Band + Capu companion SVG/SMIL engine (`hooks/band/`), and `/pq`, `/pq-bar`, `/pq-audit` skills
+- `.grok-plugin/` — Native Grok CLI (`grok-build`) plugin marketplace manifest (`marketplace.json`)
 - `macos-mini/` — Native Swift/AppKit/WKWebView floating collapsible sidebar (`PromptyQ.app`, ~2 MB, zero Electron)
 - `vscode-extension/` — Passive IDE LSP bridge & Cockpit HUD extension (`promptyq.promptyq-vscode`)
 - `DOCS.md` — Comprehensive public documentation (also hosted at [https://v3.92-5-14-65.sslip.io/docs](https://v3.92-5-14-65.sslip.io/docs))

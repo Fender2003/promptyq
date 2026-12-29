@@ -25,7 +25,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlparse
+from urllib.parse import quote, urlencode, urlparse
 from urllib.request import Request, urlopen
 
 from . import __version__
@@ -41,6 +41,7 @@ from .pq_hooks import (
     config_path,
     flush_spool,
     install_agent_skills,
+    install_antigravity_statusline,
     install_claude_statusline,
     install_hooks,
     is_safe_endpoint,
@@ -53,6 +54,7 @@ from .pq_hooks import (
     uninstall_claude_statusline,
     uninstall_hooks,
 )
+from .pq_mini_bridge import open_side_panel_window, start_mini_bridge
 from .pq_projects import (
     disable_project,
     enable_project,
@@ -65,6 +67,7 @@ from .pq_projects import (
     resolve_project_fast,
 )
 from .pq_run import SpoolDB, main as pq_run_main, promptyq_home
+from .pq_sessions import detect_agents, discover_sessions, evaluate_session_local
 from .pq_tailer import TailerOffsetDB, default_offsets_db_path, tail_once, tail_watch
 
 
@@ -86,6 +89,12 @@ _PHASE_TO_EVENT: Dict[Tuple[str, str], str] = {
     ("gemini", "pre"): "BeforeTool",
     ("gemini", "post"): "AfterTool",
     ("gemini", "turn"): "AfterAgent",
+    ("cursor", "pre"): "beforeToolUse",
+    ("cursor", "post"): "beforeToolUse",
+    ("cursor", "turn"): "stop",
+    ("grok", "pre"): "PreToolUse",
+    ("grok", "post"): "PostToolUse",
+    ("grok", "turn"): "Stop",
 }
 
 
@@ -1044,6 +1053,11 @@ def _cmd_init(args: argparse.Namespace, st: _Style) -> int:
         if (args.no_statusline or "claude" not in agents)
         else install_claude_statusline(home_dir=home_dir, dry_run=bool(args.dry_run))
     )
+    ag_sl_res = None
+    if not args.no_statusline:
+        ag_cli_dir = (home_dir or Path.home()) / ".gemini" / "antigravity-cli"
+        if ag_cli_dir.exists() or shutil.which("agy"):
+            ag_sl_res = install_antigravity_statusline(home_dir=home_dir, dry_run=bool(args.dry_run))
 
     payload = {
         "action": "init",
@@ -1055,6 +1069,7 @@ def _cmd_init(args: argparse.Namespace, st: _Style) -> int:
         "hooks": hooks_res,
         "skills": skills_res,
         "statusline": sl_res,
+        "antigravity_statusline": ag_sl_res,
         "dry_run": bool(args.dry_run),
     }
     if args.json:
@@ -2912,6 +2927,76 @@ def _cmd_tmux(args: argparse.Namespace, st: _Style) -> int:
     return 0
 
 
+def _cmd_agents(args: argparse.Namespace, st: _Style) -> int:
+    home_dir = Path(args.home_dir).expanduser().resolve() if args.home_dir else None
+    agents = detect_agents(days=int(args.days), home_dir=home_dir)
+    if args.json:
+        print(json.dumps({"agents": agents}, indent=2, sort_keys=True))
+        return 0
+    print(st.bold("Detected Coding Agents"))
+    for a in agents:
+        mark = st.green("●") if a["detected"] else st.dim("○")
+        cnt = f"{a['session_count']} session(s)" if a["session_count"] else "no recent sessions"
+        print(f"  {mark} {st.bold(a['label']):22s} ({a['id']:11s})  {cnt:18s}  {st.dim(a['plugin_ui'])}")
+    return 0
+
+
+def _cmd_sessions(args: argparse.Namespace, st: _Style) -> int:
+    home_dir = Path(args.home_dir).expanduser().resolve() if args.home_dir else None
+    catalog = discover_sessions(
+        agent=args.agent,
+        days=int(args.days),
+        limit=int(args.limit),
+        home_dir=home_dir,
+    )
+    if args.json:
+        if args.include_agents:
+            print(json.dumps(catalog, indent=2, sort_keys=True))
+        else:
+            print(json.dumps({"sessions": catalog["sessions"], "total_sessions": catalog["total_sessions"]}, indent=2, sort_keys=True))
+        return 0
+    sessions = catalog["sessions"]
+    if not sessions:
+        print(st.dim("No local agent sessions found in the selected window."))
+        return 0
+    print(st.bold(f"Local Agent Sessions ({len(sessions)} of {catalog['total_sessions']})"))
+    for s in sessions:
+        badge = st.cyan(f"[{s['agent_label']}]")
+        proj_tag = st.yellow(s["project_name"]) if s["is_scratch"] else st.green(s["project_name"])
+        eval_mark = st.green("✓") if s.get("evaluated") else st.dim("·")
+        print(
+            f"  {eval_mark} {badge} {proj_tag} ({s['prompt_count']}p) {st.dim(str(s['updated_at'])[:16])}\n"
+            f"      {s['title']}  {st.dim(s['session_id'])}"
+        )
+    return 0
+
+
+def _cmd_evaluate_session(args: argparse.Namespace, st: _Style) -> int:
+    home_dir = Path(args.home_dir).expanduser().resolve() if args.home_dir else None
+    res = evaluate_session_local(
+        agent=str(args.agent or ""),
+        session_id=str(args.session_id or ""),
+        source_path=args.source,
+        allow_custom_source=bool(args.source),
+        flush=not bool(args.no_flush),
+        server_url=args.server,
+        home_dir=home_dir,
+    )
+    if args.json:
+        print(json.dumps(res, indent=2, sort_keys=True))
+        return 0 if res.get("ok") else 1
+    if not res.get("ok"):
+        print(st.red(f"error: {res.get('error', 'failed to evaluate session')}"), file=sys.stderr)
+        return 1
+    sent = int((res.get("flush") or {}).get("sent") or 0)
+    print(
+        f"{st.green('✓')} Evaluated [{res['agent_label']}] {st.bold(res['title'])}\n"
+        f"  Project : {res['project_name']} ({res['project_id']})\n"
+        f"  Session : {res['session_id']} ({res['prompts_count']} prompts, {sent} events uploaded)"
+    )
+    return 0
+
+
 def _cmd_mini(args: argparse.Namespace, st: _Style) -> int:
     project_dir = Path(args.project_dir or os.getcwd()).expanduser().resolve()
     proj = project_identity(str(project_dir))
@@ -2923,10 +3008,38 @@ def _cmd_mini(args: argparse.Namespace, st: _Style) -> int:
         )
         return 2
 
-    mini_url = f"{base_url}/mini?project={proj['id']}"
-    app_path = _find_macos_mini_app()
+    q_parts = [f"project={quote(str(proj['id']), safe='')}"]
+    session_arg = str(getattr(args, "session", "") or "").strip()
+    if session_arg:
+        q_parts.append(f"session={quote(session_arg, safe='')}")
+    qs = "&".join(q_parts)
+    mini_url = f"{base_url}/mini?{qs}"
+
+    use_bridge = bool(getattr(args, "bridge", False))
+    app_path = None if use_bridge else _find_macos_mini_app()
+    if app_path is None and not args.no_open and not args.json and not _is_loopback_url(base_url):
+        use_bridge = True
+
     launched = False
-    target_kind = "macos_app" if app_path is not None else "browser"
+    target_kind = "macos_app" if app_path is not None else ("local_bridge" if use_bridge else "browser")
+
+    if use_bridge and not args.no_open and not args.json:
+        bridge_port = int(getattr(args, "port", 0) or 0)
+        bridge = start_mini_bridge(base_url, port=bridge_port)
+        bridge_url = f"{bridge.base_url}/mini?{qs}"
+        launched, win_kind = open_side_panel_window(bridge_url)
+        print(
+            f"{st.green('✓')} PromptyQ Side Panel bridge running on {st.cyan(bridge_url)} ({win_kind})\n"
+            f"  Upstream : {base_url}\n"
+            f"  Press Ctrl+C to stop the local session bridge."
+        )
+        try:
+            bridge.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            bridge.stop()
+        return 0
 
     if not args.no_open:
         if app_path is not None:
@@ -3418,6 +3531,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sl.add_argument("--detail", action="store_true", help="Alias for --mode full (2-line structured PonyTail strip).")
     p_sl.add_argument("--plain", action="store_true", help="Disable ANSI color codes (recommended for tmux/scripts).")
     p_sl.add_argument("--ansi", action="store_true", help="Force subtle ANSI colors unless --plain or NO_COLOR is set.")
+    p_sl.add_argument("--agent", default=None, help="Calling agent name (claude|antigravity|codex|gemini|grok).")
     p_sl.add_argument("--home-dir", default=None, help="Override home directory.")
     p_sl.set_defaults(handler=_cmd_statusline)
 
@@ -3533,10 +3647,41 @@ def build_parser() -> argparse.ArgumentParser:
     p_sc.add_argument("--json", action="store_true", help="Emit raw /api/v3/me/mini JSON output.")
     p_sc.set_defaults(handler=_cmd_score)
 
+    # pq agents
+    p_ag = sub.add_parser("agents", help="Detect installed coding agents and recent session counts (macOS & Windows).")
+    p_ag.add_argument("--days", type=int, default=90, help="Lookback window in days (default: 90).")
+    p_ag.add_argument("--home-dir", default=None, help="Override home directory.")
+    p_ag.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_ag.set_defaults(handler=_cmd_agents)
+
+    # pq sessions
+    p_sess = sub.add_parser("sessions", help="List recent local coding sessions grouped across all detected agents.")
+    p_sess.add_argument("--agent", default=None, help="Filter by agent (claude|t3code|antigravity|codex|cursor|gemini|grok).")
+    p_sess.add_argument("--days", type=int, default=90, help="Lookback window in days (default: 90).")
+    p_sess.add_argument("--limit", type=int, default=80, help="Maximum sessions to return (default: 80).")
+    p_sess.add_argument("--include-agents", action="store_true", help="Include detected agents summary in JSON output.")
+    p_sess.add_argument("--home-dir", default=None, help="Override home directory.")
+    p_sess.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_sess.set_defaults(handler=_cmd_sessions)
+
+    # pq evaluate-session
+    p_es = sub.add_parser("evaluate-session", help="Ingest, flush, and evaluate a specific local agent session.")
+    p_es.add_argument("--agent", default="", help="Agent id (claude|t3code|antigravity|codex|cursor|gemini|grok).")
+    p_es.add_argument("--session-id", required=True, help="Session ID to ingest and evaluate.")
+    p_es.add_argument("--source", default=None, help="Optional explicit local transcript/database path.")
+    p_es.add_argument("--server", default=None, help="Override server URL.")
+    p_es.add_argument("--no-flush", action="store_true", help="Queue events locally without uploading immediately.")
+    p_es.add_argument("--home-dir", default=None, help="Override home directory.")
+    p_es.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_es.set_defaults(handler=_cmd_evaluate_session)
+
     # pq mini
-    p_mini = sub.add_parser("mini", help="Launch PromptyQ Mini.app (macOS) or open <server_url>/mini in browser.")
+    p_mini = sub.add_parser("mini", help="Launch PromptyQ Side Panel (macOS app or cross-platform Windows/Linux bridge).")
     p_mini.add_argument("--url", default=None, help="Override server base URL.")
     p_mini.add_argument("--project-dir", default=None, help="Project directory (default: current directory).")
+    p_mini.add_argument("--session", default=None, help="Optional session ID to open directly.")
+    p_mini.add_argument("--bridge", action="store_true", help="Force local loopback companion bridge (auto on Windows/Linux).")
+    p_mini.add_argument("--port", type=int, default=0, help="Loopback port for --bridge (default: ephemeral).")
     p_mini.add_argument("--no-open", action="store_true", help="Print Mini URL without opening app/browser.")
     p_mini.add_argument("--json", action="store_true", help="Emit JSON output.")
     p_mini.set_defaults(handler=_cmd_mini)

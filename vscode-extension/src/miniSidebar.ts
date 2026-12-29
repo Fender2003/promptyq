@@ -1,5 +1,6 @@
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { lstatSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { access, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import * as path from "node:path";
@@ -160,6 +161,29 @@ export interface MiniCoachViewState {
   source: "remote" | "local";
 }
 
+export interface MiniAgentInfo {
+  id: string;
+  label: string;
+  short_label?: string;
+  detected: boolean;
+  session_count: number;
+  plugin_ui?: string;
+}
+
+export interface MiniSessionItem {
+  session_id: string;
+  agent: string;
+  agent_label: string;
+  project_id: string;
+  project_name: string;
+  is_scratch?: boolean;
+  title: string;
+  prompt_count: number;
+  updated_at: string;
+  source_path?: string;
+  evaluated?: boolean;
+}
+
 export interface MiniSidebarState {
   signedIn: boolean;
   recording: boolean;
@@ -169,6 +193,10 @@ export interface MiniSidebarState {
   tracked: boolean;
   branch?: string;
   agent: string;
+  selectedSessionId?: string;
+  selectedSessionTitle?: string;
+  detectedAgents?: MiniAgentInfo[];
+  availableSessions?: MiniSessionItem[];
   coachView: MiniCoachViewState;
   tokens: MiniTokensState;
   mastery: MiniMasteryState;
@@ -225,6 +253,7 @@ export interface MiniSidebarHostPort {
   onTrackingChanged?: (enabled: boolean) => void;
   homeDir?: string;
   fetchImpl?: typeof fetch;
+  runPqJson?: (args: string[]) => Promise<Record<string, unknown> | null>;
 }
 
 function asObj(value: unknown): Record<string, unknown> | null {
@@ -560,9 +589,20 @@ export function miniHtml(cspSource: string, scriptUri: string, styleUri: string)
         <div id="projectSub" class="mini-project-sub">Passive IDE · 0 prompts today</div>
       </div>
       <div class="mini-head-actions">
+        <button id="sessionsToggleBtn" type="button" class="mini-icon-btn" title="Select Agent &amp; Session" aria-label="Select Agent and Session" aria-expanded="false">▾</button>
         <button id="refreshBtn" type="button" class="mini-icon-btn" title="Refresh &amp; re-score now" aria-label="Refresh">↻</button>
       </div>
     </header>
+
+    <section id="sessionPickerDrawer" class="mini-session-drawer" aria-label="Select coding agent and session" hidden>
+      <div class="mini-row-between">
+        <span class="mini-section-title">Agents &amp; Sessions</span>
+        <button id="rescanSessionsBtn" type="button" class="mini-btn mini-btn-xs" title="Rescan local agents">Rescan</button>
+      </div>
+      <div id="agentChipsRow" class="mini-agent-chips" role="tablist" aria-label="Detected agents"></div>
+      <div id="sessionsList" class="mini-sessions-list"></div>
+      <button id="clearSessionBtn" type="button" class="mini-btn mini-btn-xs mini-btn-block" hidden>Back to workspace 14d view</button>
+    </section>
 
     <div id="noticeBar" class="mini-notice" role="status" hidden></div>
 
@@ -1263,6 +1303,16 @@ export class MiniSidebarController {
   private localTrackingOverride: { projectId: string; enabled: boolean } | null = null;
   private liveIndepOverride: number | null = null;
   private currentNotice: MiniSidebarState["notice"] = null;
+  private selectedSession: {
+    sessionId: string;
+    agent: string;
+    title: string;
+    projectId: string;
+    projectName: string;
+    sourcePath: string;
+  } | null = null;
+  private detectedAgents: MiniAgentInfo[] = [];
+  private availableSessions: MiniSessionItem[] = [];
   private readonly fetchImpl: typeof fetch;
 
   constructor(
@@ -1280,11 +1330,19 @@ export class MiniSidebarController {
     const auth = this.host.getAuthState();
     const project = this.host.getProject();
     const workspaceRoot = this.host.getWorkspaceRoot();
-    const projectId = project?.id ?? (workspaceRoot ? path.basename(workspaceRoot) : "workspace");
+    const projectId =
+      this.selectedSession?.projectId ||
+      project?.id ||
+      (workspaceRoot ? path.basename(workspaceRoot) : "workspace");
 
     let remote: Record<string, unknown> | null = null;
     if (auth.signedIn && auth.accessToken && auth.serverUrl && isSafeEndpoint(auth.serverUrl)) {
-      remote = await this.fetchRemoteMini(auth.serverUrl, auth.accessToken, projectId);
+      remote = await this.fetchRemoteMini(
+        auth.serverUrl,
+        auth.accessToken,
+        projectId,
+        this.selectedSession?.sessionId
+      );
     }
 
     return this.buildAndPublishState(remote);
@@ -1292,7 +1350,7 @@ export class MiniSidebarController {
 
   /**
    * Triggers an immediate server-side re-score + fresh mini payload via
-   * `POST /api/v3/me/mini/refresh` `{ project_id, days: 7 }` when signed in
+   * `POST /api/v3/me/mini/refresh` `{ project_id, session_id?, days: 14 }` when signed in
    * against a safe endpoint (HTTPS or localhost), falling back cleanly to `refresh()` when offline.
    */
   async triggerServerRefresh(): Promise<MiniSidebarState> {
@@ -1303,10 +1361,26 @@ export class MiniSidebarController {
     const auth = this.host.getAuthState();
     const project = this.host.getProject();
     const workspaceRoot = this.host.getWorkspaceRoot();
-    const projectId = project?.id ?? (workspaceRoot ? path.basename(workspaceRoot) : "workspace");
+    const projectId =
+      this.selectedSession?.projectId ||
+      project?.id ||
+      (workspaceRoot ? path.basename(workspaceRoot) : "workspace");
+
+    if (this.selectedSession?.sourcePath && auth.serverUrl && isSafeEndpoint(auth.serverUrl)) {
+      await this.evaluateLocalSessionCli(
+        this.selectedSession.agent,
+        this.selectedSession.sessionId,
+        auth.serverUrl
+      );
+    }
 
     if (auth.signedIn && auth.accessToken && auth.serverUrl && isSafeEndpoint(auth.serverUrl)) {
-      const refreshed = await this.postRemoteMiniRefresh(auth.serverUrl, auth.accessToken, projectId);
+      const refreshed = await this.postRemoteMiniRefresh(
+        auth.serverUrl,
+        auth.accessToken,
+        projectId,
+        this.selectedSession?.sessionId
+      );
       if (refreshed) {
         return this.buildAndPublishState(refreshed);
       }
@@ -1340,7 +1414,9 @@ export class MiniSidebarController {
     const rawCoachView = parseRemoteCoachView(remote) ?? emptyCoachView();
 
     let tracked = false;
-    if (this.localTrackingOverride && this.localTrackingOverride.projectId === projectId) {
+    if (this.selectedSession) {
+      tracked = true;
+    } else if (this.localTrackingOverride && this.localTrackingOverride.projectId === projectId) {
       tracked = this.localTrackingOverride.enabled;
     } else if (localTracked !== null) {
       tracked = localTracked;
@@ -1469,15 +1545,53 @@ export class MiniSidebarController {
       activeDomains.length > 0
     );
 
+    const remoteEvalSessions = Array.isArray(remote?.evaluated_sessions)
+      ? (remote?.evaluated_sessions as unknown[])
+          .map((x) => asObj(x))
+          .filter((x): x is Record<string, unknown> => x !== null && typeof x.session_id === "string")
+          .map((x): MiniSessionItem => ({
+            session_id: String(x.session_id),
+            agent: String(x.agent ?? "claude"),
+            agent_label: String(x.agent_label ?? x.agent ?? "Claude Code"),
+            project_id: String(x.project_id ?? ""),
+            project_name: String(x.project_name ?? "General / Scratch"),
+            is_scratch: Boolean(x.is_scratch),
+            title: String(x.title ?? x.session_id),
+            prompt_count: Number(x.prompt_count ?? 0) || 0,
+            updated_at: String(x.updated_at ?? ""),
+            evaluated: true
+          }))
+      : [];
+
+    const mergedSessionsById = new Map<string, MiniSessionItem>();
+    for (const s of this.availableSessions) {
+      mergedSessionsById.set(s.session_id, { ...s });
+    }
+    for (const rs of remoteEvalSessions) {
+      const existing = mergedSessionsById.get(rs.session_id);
+      if (existing) {
+        existing.evaluated = true;
+      } else {
+        mergedSessionsById.set(rs.session_id, rs);
+      }
+    }
+    const mergedSessions = Array.from(mergedSessionsById.values()).sort((a, b) =>
+      b.updated_at.localeCompare(a.updated_at)
+    );
+
     const state: MiniSidebarState = {
       signedIn: auth.signedIn,
       recording: auth.recording,
       email: auth.email,
-      projectId,
-      projectName: String(remoteProj?.name || projectName),
+      projectId: this.selectedSession?.projectId || projectId,
+      projectName: this.selectedSession?.projectName || String(remoteProj?.name || projectName),
       tracked,
       branch: typeof remoteProj?.branch === "string" ? remoteProj.branch : undefined,
-      agent: String(remoteProj?.agent || "Passive IDE"),
+      agent: String(remoteProj?.agent || this.selectedSession?.agent || "Passive IDE"),
+      selectedSessionId: this.selectedSession?.sessionId,
+      selectedSessionTitle: this.selectedSession?.title,
+      detectedAgents: this.detectedAgents,
+      availableSessions: mergedSessions,
       coachView,
       tokens,
       mastery,
@@ -1551,6 +1665,63 @@ export class MiniSidebarController {
 
     switch (msg.type) {
       case "ready":
+        this.currentNotice = null;
+        await this.loadLocalSessionsCatalog();
+        await this.refresh();
+        return;
+
+      case "listAgentsAndSessions":
+        await this.loadLocalSessionsCatalog();
+        await this.refresh();
+        return;
+
+      case "selectSession": {
+        const sessionId = typeof msg.sessionId === "string" ? msg.sessionId.trim() : "";
+        if (!sessionId) {
+          return;
+        }
+        const matchedLocal = this.availableSessions.find((s) => s.session_id === sessionId);
+        const agent = matchedLocal?.agent || (typeof msg.agent === "string" ? msg.agent.trim() : "");
+        const projectId = matchedLocal?.project_id || (typeof msg.projectId === "string" ? msg.projectId.trim() : "");
+        const projectName =
+          matchedLocal?.project_name || (typeof msg.projectName === "string" ? msg.projectName.trim() : "");
+        const title = matchedLocal?.title || (typeof msg.title === "string" ? msg.title.trim() : sessionId);
+        const shouldEvaluateLocally = Boolean(matchedLocal?.source_path || (typeof msg.sourcePath === "string" && msg.sourcePath.trim()));
+        this.selectedSession = {
+          sessionId,
+          agent,
+          title,
+          projectId,
+          projectName: projectName || "General / Scratch",
+          sourcePath: matchedLocal?.source_path || ""
+        };
+        const auth = this.host.getAuthState();
+        if (shouldEvaluateLocally && auth.serverUrl && isSafeEndpoint(auth.serverUrl)) {
+          this.currentNotice = { tone: "info", text: `Evaluating ${title.slice(0, 36)}…` };
+          await this.refresh();
+          const evalRes = await this.evaluateLocalSessionCli(agent, sessionId, auth.serverUrl);
+          if (evalRes && evalRes.ok !== false) {
+            const evalPid = typeof evalRes.project_id === "string" ? evalRes.project_id : projectId;
+            const evalPname = typeof evalRes.project_name === "string" ? evalRes.project_name : projectName;
+            this.selectedSession = {
+              sessionId: typeof evalRes.session_id === "string" ? evalRes.session_id : sessionId,
+              agent,
+              title: typeof evalRes.title === "string" ? evalRes.title : title,
+              projectId: evalPid,
+              projectName: evalPname || "General / Scratch",
+              sourcePath: matchedLocal?.source_path || ""
+            };
+            this.currentNotice = { tone: "success", text: `Evaluated session: ${this.selectedSession.title.slice(0, 38)}` };
+          } else {
+            this.currentNotice = { tone: "warn", text: String(evalRes?.error || "Could not ingest session locally.") };
+          }
+        }
+        await this.refresh();
+        return;
+      }
+
+      case "clearSession":
+        this.selectedSession = null;
         this.currentNotice = null;
         await this.refresh();
         return;
@@ -1647,15 +1818,151 @@ export class MiniSidebarController {
     }
   }
 
+  private resolvePqInvocation(): { command: string; prefixArgs: string[]; env?: NodeJS.ProcessEnv } {
+    const home = this.host.homeDir ?? homedir();
+    const isWin = process.platform === "win32";
+    if (isWin) {
+      const exeCandidates = [
+        path.join(home, ".promptyq", "venv", "Scripts", "pq.exe"),
+        path.join(home, ".promptyq", "bin", "pq.exe"),
+        path.join(home, ".local", "bin", "pq.exe")
+      ];
+      for (const cand of exeCandidates) {
+        if (existsSync(cand)) {
+          return { command: cand, prefixArgs: [] };
+        }
+      }
+      const pyVenv = path.join(home, ".promptyq", "venv", "Scripts", "python.exe");
+      if (existsSync(pyVenv)) {
+        return { command: pyVenv, prefixArgs: ["-m", "promptyq_client.cli"] };
+      }
+      // Support standard Windows `install.ps1` layout (`%USERPROFILE%\.promptyq\app`) with shell: false
+      const appDir = path.join(home, ".promptyq", "app");
+      if (existsSync(path.join(appDir, "promptyq_client", "cli.py"))) {
+        const pyPath = process.env.PYTHONPATH ? `${appDir}${path.delimiter}${process.env.PYTHONPATH}` : appDir;
+        const env: NodeJS.ProcessEnv = { ...process.env, PYTHONPATH: pyPath };
+        return { command: "python.exe", prefixArgs: ["-m", "promptyq_client.cli"], env };
+      }
+      return { command: "pq.exe", prefixArgs: [] };
+    }
+    const candidates = [
+      path.join(home, ".promptyq", "venv", "bin", "pq"),
+      path.join(home, ".promptyq", "bin", "pq"),
+      path.join(home, ".local", "bin", "pq"),
+      "/opt/homebrew/bin/pq",
+      "/usr/local/bin/pq"
+    ];
+    for (const cand of candidates) {
+      if (existsSync(cand)) {
+        return { command: cand, prefixArgs: [] };
+      }
+    }
+    return { command: "pq", prefixArgs: [] };
+  }
+
+  private async runPqCommandJson(args: string[], timeoutMs = 20000): Promise<Record<string, unknown> | null> {
+    if (typeof this.host.runPqJson === "function") {
+      try {
+        return await this.host.runPqJson(args);
+      } catch {
+        return null;
+      }
+    }
+    const { command, prefixArgs, env } = this.resolvePqInvocation();
+    return new Promise((resolve) => {
+      try {
+        execFile(
+          command,
+          [...prefixArgs, ...args],
+          { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, windowsHide: true, shell: false, ...(env ? { env } : {}) },
+          (err, stdout) => {
+            if (err && !stdout.trim()) {
+              resolve(null);
+              return;
+            }
+            try {
+              const parsed = JSON.parse(stdout);
+              resolve(asObj(parsed));
+            } catch {
+              resolve(null);
+            }
+          }
+        );
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  private async loadLocalSessionsCatalog(): Promise<void> {
+    const res = await this.runPqCommandJson(
+      ["sessions", "--include-agents", "--days", "90", "--limit", "80", "--json"],
+      15000
+    );
+    if (!res) {
+      return;
+    }
+    if (Array.isArray(res.agents)) {
+      this.detectedAgents = (res.agents as unknown[])
+        .map((x) => asObj(x))
+        .filter((x): x is Record<string, unknown> => x !== null && typeof x.id === "string")
+        .map((x): MiniAgentInfo => ({
+          id: String(x.id),
+          label: String(x.label ?? x.id),
+          short_label: typeof x.short_label === "string" ? x.short_label : undefined,
+          detected: Boolean(x.detected),
+          session_count: Number(x.session_count ?? 0) || 0,
+          plugin_ui: typeof x.plugin_ui === "string" ? x.plugin_ui : undefined
+        }));
+    }
+    if (Array.isArray(res.sessions)) {
+      this.availableSessions = (res.sessions as unknown[])
+        .map((x) => asObj(x))
+        .filter((x): x is Record<string, unknown> => x !== null && typeof x.session_id === "string")
+        .map((x): MiniSessionItem => ({
+          session_id: String(x.session_id),
+          agent: String(x.agent ?? "claude"),
+          agent_label: String(x.agent_label ?? x.agent ?? "Claude Code"),
+          project_id: String(x.project_id ?? ""),
+          project_name: String(x.project_name ?? "General / Scratch"),
+          is_scratch: Boolean(x.is_scratch),
+          title: String(x.title ?? x.session_id),
+          prompt_count: Number(x.prompt_count ?? 0) || 0,
+          updated_at: String(x.updated_at ?? ""),
+          source_path: typeof x.source_path === "string" ? x.source_path : undefined,
+          evaluated: Boolean(x.evaluated)
+        }));
+    }
+  }
+
+  private async evaluateLocalSessionCli(
+    agent: string,
+    sessionId: string,
+    serverUrl: string
+  ): Promise<Record<string, unknown> | null> {
+    const args = [`evaluate-session`, `--session-id=${sessionId}`, `--server=${serverUrl}`, `--json`];
+    if (agent) {
+      args.push(`--agent=${agent}`);
+    }
+    return this.runPqCommandJson(args, 45000);
+  }
+
   private async fetchRemoteMini(
     serverUrl: string,
     accessToken: string,
-    projectId?: string
+    projectId?: string,
+    sessionId?: string
   ): Promise<Record<string, unknown> | null> {
     const base = serverUrl.replace(/\/+$/, "");
-    const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}&days=7` : "?days=7";
+    const params = new URLSearchParams({ days: "7" });
+    if (projectId) {
+      params.set("project_id", projectId);
+    }
+    if (sessionId) {
+      params.set("session_id", sessionId);
+    }
     try {
-      const response = await this.fetchImpl(`${base}/api/v3/me/mini${qs}`, {
+      const response = await this.fetchImpl(`${base}/api/v3/me/mini?${params.toString()}`, {
         method: "GET",
         headers: { Authorization: `Bearer ${accessToken}` }
       });
@@ -1671,9 +1978,14 @@ export class MiniSidebarController {
   private async postRemoteMiniRefresh(
     serverUrl: string,
     accessToken: string,
-    projectId: string
+    projectId: string,
+    sessionId?: string
   ): Promise<Record<string, unknown> | null> {
     const base = serverUrl.replace(/\/+$/, "");
+    const body: Record<string, unknown> = { project_id: projectId, days: 7 };
+    if (sessionId) {
+      body.session_id = sessionId;
+    }
     try {
       const response = await this.fetchImpl(`${base}/api/v3/me/mini/refresh`, {
         method: "POST",
@@ -1681,7 +1993,7 @@ export class MiniSidebarController {
           "Content-Type": "application/json",
           Authorization: `Bearer ${accessToken}`
         },
-        body: JSON.stringify({ project_id: projectId, days: 7 })
+        body: JSON.stringify(body)
       });
       if (!response.ok) {
         return null;
