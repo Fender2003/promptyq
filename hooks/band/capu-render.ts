@@ -59,13 +59,13 @@ function buildLimbPath(
   }
 
   return (
-    `M ${f1(aL.x)} ${f1(aL.y)} ` +
-    `Q ${f1((aL.x + mL.x) * 0.5)} ${f1((aL.y + mL.y) * 0.5)} ${f1(mL.x)} ${f1(mL.y)} ` +
-    `Q ${f1((mL.x + bL.x) * 0.5)} ${f1((mL.y + bL.y) * 0.5)} ${f1(bL.x)} ${f1(bL.y)} ` +
-    `Q ${f1(pawTip.x)} ${f1(pawTip.y + 1.4)} ${f1(bR.x)} ${f1(bR.y)} ` +
-    `Q ${f1((bR.x + mR.x) * 0.5)} ${f1((bR.y + mR.y) * 0.5)} ${f1(mR.x)} ${f1(mR.y)} ` +
-    `Q ${f1((mR.x + aR.x) * 0.5)} ${f1((mR.y + aR.y) * 0.5)} ${f1(aR.x)} ${f1(aR.y)} ` +
-    `Q ${f1(capCtrl.x)} ${f1(capCtrl.y)} ${f1(aL.x)} ${f1(aL.y)} Z`
+    `M${f1(aL.x)} ${f1(aL.y)}` +
+    `Q${f1((aL.x + mL.x) * 0.5)} ${f1((aL.y + mL.y) * 0.5)} ${f1(mL.x)} ${f1(mL.y)}` +
+    `Q${f1((mL.x + bL.x) * 0.5)} ${f1((mL.y + bL.y) * 0.5)} ${f1(bL.x)} ${f1(bL.y)}` +
+    `Q${f1(pawTip.x)} ${f1(pawTip.y + 1.4)} ${f1(bR.x)} ${f1(bR.y)}` +
+    `Q${f1((bR.x + mR.x) * 0.5)} ${f1((bR.y + mR.y) * 0.5)} ${f1(mR.x)} ${f1(mR.y)}` +
+    `Q${f1((mR.x + aR.x) * 0.5)} ${f1((mR.y + aR.y) * 0.5)} ${f1(aR.x)} ${f1(aR.y)}` +
+    `Q${f1(capCtrl.x)} ${f1(capCtrl.y)} ${f1(aL.x)} ${f1(aL.y)}Z`
   )
 }
 
@@ -97,11 +97,11 @@ function buildTorsoPaths(hip: Vec2, sh: Vec2, dir: 1 | -1, arch: number): { body
   const underHip = pt(-0.14, -4.8)
 
   const body =
-    `M ${f1(rump.x)} ${f1(rump.y)} ` +
-    `C ${f1(back1.x)} ${f1(back1.y)} ${f1(back2.x)} ${f1(back2.y)} ${f1(neckTop.x)} ${f1(neckTop.y)} ` +
-    `C ${f1(pt(1.24, 1.7).x)} ${f1(pt(1.24, 1.7).y)} ${f1(pt(1.26, -1.4).x)} ${f1(pt(1.26, -1.4).y)} ${f1(chestFront.x)} ${f1(chestFront.y)} ` +
-    `C ${f1(belly2.x)} ${f1(belly2.y)} ${f1(belly1.x)} ${f1(belly1.y)} ${f1(underHip.x)} ${f1(underHip.y)} ` +
-    `C ${f1(pt(-0.32, -3.5).x)} ${f1(pt(-0.32, -3.5).y)} ${f1(pt(-0.3, -1.4).x)} ${f1(pt(-0.3, -1.4).y)} ${f1(rump.x)} ${f1(rump.y)} Z`
+    `M${f1(rump.x)} ${f1(rump.y)}` +
+    `C${f1(back1.x)} ${f1(back1.y)} ${f1(back2.x)} ${f1(back2.y)} ${f1(neckTop.x)} ${f1(neckTop.y)}` +
+    `C${f1(pt(1.24, 1.7).x)} ${f1(pt(1.24, 1.7).y)} ${f1(pt(1.26, -1.4).x)} ${f1(pt(1.26, -1.4).y)} ${f1(chestFront.x)} ${f1(chestFront.y)}` +
+    `C${f1(belly2.x)} ${f1(belly2.y)} ${f1(belly1.x)} ${f1(belly1.y)} ${f1(underHip.x)} ${f1(underHip.y)}` +
+    `C${f1(pt(-0.32, -3.5).x)} ${f1(pt(-0.32, -3.5).y)} ${f1(pt(-0.3, -1.4).x)} ${f1(pt(-0.3, -1.4).y)} ${f1(rump.x)} ${f1(rump.y)}Z`
 
   const mTopBack = pt(0.45, 6.6 + arch * 0.55)
   const mNeck = pt(1.08, 4.1)
@@ -109,20 +109,20 @@ function buildTorsoPaths(hip: Vec2, sh: Vec2, dir: 1 | -1, arch: number): { body
   const mLowFront = pt(0.52, -5.2 + arch * 0.25)
 
   const mantle =
-    `M ${f1(mTopBack.x)} ${f1(mTopBack.y)} ` +
-    `C ${f1(pt(0.75, 6.9 + arch * 0.45).x)} ${f1(pt(0.75, 6.9 + arch * 0.45).y)} ${f1(pt(0.96, 5.8).x)} ${f1(pt(0.96, 5.8).y)} ${f1(mNeck.x)} ${f1(mNeck.y)} ` +
-    `C ${f1(pt(1.22, 1.3).x)} ${f1(pt(1.22, 1.3).y)} ${f1(pt(1.22, -1.5).x)} ${f1(pt(1.22, -1.5).y)} ${f1(mChest.x)} ${f1(mChest.y)} ` +
-    `C ${f1(pt(0.90, -5.4).x)} ${f1(pt(0.90, -5.4).y)} ${f1(pt(0.70, -5.6).x)} ${f1(pt(0.70, -5.6).y)} ${f1(mLowFront.x)} ${f1(mLowFront.y)} ` +
-    `C ${f1(pt(0.36, -1.3).x)} ${f1(pt(0.36, -1.3).y)} ${f1(pt(0.35, 3.2).x)} ${f1(pt(0.35, 3.2).y)} ${f1(mTopBack.x)} ${f1(mTopBack.y)} Z`
+    `M${f1(mTopBack.x)} ${f1(mTopBack.y)}` +
+    `C${f1(pt(0.75, 6.9 + arch * 0.45).x)} ${f1(pt(0.75, 6.9 + arch * 0.45).y)} ${f1(pt(0.96, 5.8).x)} ${f1(pt(0.96, 5.8).y)} ${f1(mNeck.x)} ${f1(mNeck.y)}` +
+    `C${f1(pt(1.22, 1.3).x)} ${f1(pt(1.22, 1.3).y)} ${f1(pt(1.22, -1.5).x)} ${f1(pt(1.22, -1.5).y)} ${f1(mChest.x)} ${f1(mChest.y)}` +
+    `C${f1(pt(0.90, -5.4).x)} ${f1(pt(0.90, -5.4).y)} ${f1(pt(0.70, -5.6).x)} ${f1(pt(0.70, -5.6).y)} ${f1(mLowFront.x)} ${f1(mLowFront.y)}` +
+    `C${f1(pt(0.36, -1.3).x)} ${f1(pt(0.36, -1.3).y)} ${f1(pt(0.35, 3.2).x)} ${f1(pt(0.35, 3.2).y)} ${f1(mTopBack.x)} ${f1(mTopBack.y)}Z`
 
   return { body, mantle }
 }
 
 function buildTailPath(p: CapuPose): string {
   return (
-    `M ${f1(p.hip.x - p.dir * 2.4)} ${f1(p.hip.y - 0.6)} ` +
-    `C ${f1(p.tailC1.x)} ${f1(p.tailC1.y)} ${f1(p.tailC2.x)} ${f1(p.tailC2.y)} ${f1(p.tailMid.x)} ${f1(p.tailMid.y)} ` +
-    `C ${f1(p.tailC3.x)} ${f1(p.tailC3.y)} ${f1(p.tailC4.x)} ${f1(p.tailC4.y)} ${f1(p.tailTip.x)} ${f1(p.tailTip.y)}`
+    `M${f1(p.hip.x - p.dir * 2.4)} ${f1(p.hip.y - 0.6)}` +
+    `C${f1(p.tailC1.x)} ${f1(p.tailC1.y)} ${f1(p.tailC2.x)} ${f1(p.tailC2.y)} ${f1(p.tailMid.x)} ${f1(p.tailMid.y)}` +
+    `C${f1(p.tailC3.x)} ${f1(p.tailC3.y)} ${f1(p.tailC4.x)} ${f1(p.tailC4.y)} ${f1(p.tailTip.x)} ${f1(p.tailTip.y)}`
   )
 }
 
@@ -131,7 +131,7 @@ function buildTailPath(p: CapuPose): string {
  * with fixed L-command topology so it flexes organically under Capu's leaps and hangs!
  */
 function buildTaperedBranchRibbon(width: number, forceX: number, deflect: number, pad = 0): string {
-  const n = 12
+  const n = 8
   const topPts: Vec2[] = []
   const botPts: Vec2[] = []
   for (let i = 0; i <= n; i++) {
@@ -141,25 +141,25 @@ function buildTaperedBranchRibbon(width: number, forceX: number, deflect: number
     topPts.push({ x, y: cy - half })
     botPts.push({ x, y: cy + half })
   }
-  let d = `M ${f1(topPts[0]!.x)} ${f1(topPts[0]!.y)}`
+  let d = `M${f1(topPts[0]!.x)} ${f1(topPts[0]!.y)}`
   for (let i = 1; i <= n; i++) {
-    d += ` L ${f1(topPts[i]!.x)} ${f1(topPts[i]!.y)}`
+    d += `L${f1(topPts[i]!.x)} ${f1(topPts[i]!.y)}`
   }
   for (let i = n; i >= 0; i--) {
-    d += ` L ${f1(botPts[i]!.x)} ${f1(botPts[i]!.y)}`
+    d += `L${f1(botPts[i]!.x)} ${f1(botPts[i]!.y)}`
   }
-  return `${d} Z`
+  return `${d}Z`
 }
 
 function buildBranchEdgePath(width: number, forceX: number, deflect: number, topFactor: number): string {
-  const n = 12
+  const n = 8
   let d = ''
   for (let i = 0; i <= n; i++) {
     const x = (width * i) / n
     const cy = branchYWithFlex(x, width, forceX, deflect)
     const half = branchHalfThickness(x, width)
     const y = cy + topFactor * half
-    d += i === 0 ? `M ${f1(x)} ${f1(y)}` : ` L ${f1(x)} ${f1(y)}`
+    d += i === 0 ? `M${f1(x)} ${f1(y)}` : `L${f1(x)} ${f1(y)}`
   }
   return d
 }
@@ -273,11 +273,10 @@ export function renderBranchLayer(
   width: number,
   poses: readonly CapuPose[] | null,
   durSec: number,
-  keyTimesStr: string,
   celebratory: boolean,
 ): { canopyBack: string; branchMid: string; impactLeaves: string } {
   const staticRibbon = buildTaperedBranchRibbon(width, width * 0.5, 0, 0)
-  const staticShadow = buildTaperedBranchRibbon(width, width * 0.5, 0, 1.3)
+  const staticShadow = buildBranchEdgePath(width, width * 0.5, 0, 1.08)
   const staticHi = buildBranchEdgePath(width, width * 0.5, 0, -0.72)
   const staticGrain = buildBranchEdgePath(width, width * 0.5, 0, 0.15)
 
@@ -291,19 +290,19 @@ export function renderBranchLayer(
 
   if (poses && poses.length > 1) {
     const dur = `${f1(durSec)}s`
-    const dShadow = poses.map(p => buildTaperedBranchRibbon(width, p.branchForceX, p.branchDeflect, 1.3)).join(';')
+    const dShadow = poses.map(p => buildBranchEdgePath(width, p.branchForceX, p.branchDeflect, 1.08)).join(';')
     const dRibbon = poses.map(p => buildTaperedBranchRibbon(width, p.branchForceX, p.branchDeflect, 0)).join(';')
     const dHi = poses.map(p => buildBranchEdgePath(width, p.branchForceX, p.branchDeflect, -0.72)).join(';')
     const dGrain = poses.map(p => buildBranchEdgePath(width, p.branchForceX, p.branchDeflect, 0.15)).join(';')
-    animShadow = `<animate attributeName="d" values="${dShadow}" keyTimes="${keyTimesStr}" dur="${dur}" fill="freeze" repeatCount="1"/>`
-    animRibbon = `<animate attributeName="d" values="${dRibbon}" keyTimes="${keyTimesStr}" dur="${dur}" fill="freeze" repeatCount="1"/>`
-    animHi = `<animate attributeName="d" values="${dHi}" keyTimes="${keyTimesStr}" dur="${dur}" fill="freeze" repeatCount="1"/>`
-    animGrain = `<animate attributeName="d" values="${dGrain}" keyTimes="${keyTimesStr}" dur="${dur}" fill="freeze" repeatCount="1"/>`
+    animShadow = `<animate attributeName="d" values="${dShadow}" dur="${dur}" fill="freeze" repeatCount="1"/>`
+    animRibbon = `<animate attributeName="d" values="${dRibbon}" dur="${dur}" fill="freeze" repeatCount="1"/>`
+    animHi = `<animate attributeName="d" values="${dHi}" dur="${dur}" fill="freeze" repeatCount="1"/>`
+    animGrain = `<animate attributeName="d" values="${dGrain}" dur="${dur}" fill="freeze" repeatCount="1"/>`
 
     const shakeVals = poses.map(p => f1(p.leafShake)).join(';')
     const shakeNeg = poses.map(p => f1(-p.leafShake)).join(';')
-    animLeftLeaf = `<animateTransform attributeName="transform" type="rotate" values="${shakeVals}" keyTimes="${keyTimesStr}" dur="${dur}" fill="freeze" repeatCount="1"/>`
-    animRightLeaf = `<animateTransform attributeName="transform" type="rotate" values="${shakeNeg}" keyTimes="${keyTimesStr}" dur="${dur}" fill="freeze" repeatCount="1"/>`
+    animLeftLeaf = `<animateTransform attributeName="transform" type="rotate" values="${shakeVals}" dur="${dur}" fill="freeze" repeatCount="1"/>`
+    animRightLeaf = `<animateTransform attributeName="transform" type="rotate" values="${shakeNeg}" dur="${dur}" fill="freeze" repeatCount="1"/>`
 
     const hasImpact = poses.some(p => (p.props?.impactLeafProg ?? 0) > 0)
     if (hasImpact) {
@@ -328,13 +327,13 @@ export function renderBranchLayer(
       })
       impactLeaves =
         `<g opacity="0">` +
-        `<animateTransform attributeName="transform" type="translate" values="${leaf1Pos.join(';')}" keyTimes="${keyTimesStr}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
-        `<animate attributeName="opacity" values="${leaf1Op.join(';')}" keyTimes="${keyTimesStr}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
+        `<animateTransform attributeName="transform" type="translate" values="${leaf1Pos.join(';')}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
+        `<animate attributeName="opacity" values="${leaf1Op.join(';')}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
         `<ellipse cx="0" cy="0" rx="3.4" ry="1.5" fill="#5cb870" transform="rotate(-24)"/>` +
         `</g>` +
         `<g opacity="0">` +
-        `<animateTransform attributeName="transform" type="translate" values="${leaf2Pos.join(';')}" keyTimes="${keyTimesStr}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
-        `<animate attributeName="opacity" values="${leaf1Op.join(';')}" keyTimes="${keyTimesStr}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
+        `<animateTransform attributeName="transform" type="translate" values="${leaf2Pos.join(';')}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
+        `<animate attributeName="opacity" values="${leaf1Op.join(';')}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
         `<ellipse cx="0" cy="0" rx="2.8" ry="1.3" fill="#429156" transform="rotate(30)"/>` +
         `</g>`
     }
@@ -367,7 +366,7 @@ export function renderBranchLayer(
     `<path d="M ${width - 36} ${f1(yR)} Q ${width - 49} ${f1(yR - 11)} ${width - 66} ${f1(yR - 15)}" fill="none" stroke="#472f20" stroke-width="2.4" stroke-linecap="round"/>` +
     `<path d="M ${f1(width * 0.44)} ${f1(ySub - 2)} Q ${f1(width * 0.455)} ${f1(ySub - 9)} ${f1(width * 0.47)} ${f1(ySub - 10)}" fill="none" stroke="#472f20" stroke-width="1.8" stroke-linecap="round"/>` +
     // Soft underside bark shadow
-    `<path d="${staticShadow}" fill="#170f0a" opacity="0.68">${animShadow}</path>` +
+    `<path d="${staticShadow}" fill="none" stroke="#170f0a" stroke-width="2.6" stroke-linecap="round" opacity="0.62">${animShadow}</path>` +
     // Tapered organic main bark body
     `<path d="${staticRibbon}" fill="url(#pqBark)">${animRibbon}</path>` +
     // Sunlit upper bark ridge & subtle wood grain
@@ -404,7 +403,7 @@ export function renderBranchLayer(
 /**
  * Renders hanging canopy liana vine if active in the maneuver poses.
  */
-function renderVineProp(poses: readonly CapuPose[], width: number, dur: string, keyTimesStr: string): string {
+function renderVineProp(poses: readonly CapuPose[], width: number, dur: string): string {
   const hasVine = poses.some(p => p.props?.vineAnchorX !== undefined && p.props?.vineGrip !== undefined)
   if (!hasVine) return ''
   const vinePaths = poses.map(p => {
@@ -413,7 +412,7 @@ function renderVineProp(poses: readonly CapuPose[], width: number, dur: string, 
     const tip = p.props?.vineTip ?? { x: ax, y: 48 }
     const c1x = (ax + g.x) * 0.5 + (g.x - ax) * 0.08
     const c1y = g.y * 0.52
-    return `M ${f1(ax)} 0 Q ${f1(c1x)} ${f1(c1y)} ${f1(g.x)} ${f1(g.y)} Q ${f1((g.x + tip.x) * 0.5)} ${f1((g.y + tip.y) * 0.5)} ${f1(tip.x)} ${f1(tip.y)}`
+    return `M${f1(ax)} 0Q${f1(c1x)} ${f1(c1y)} ${f1(g.x)} ${f1(g.y)}Q${f1((g.x + tip.x) * 0.5)} ${f1((g.y + tip.y) * 0.5)} ${f1(tip.x)} ${f1(tip.y)}`
   })
   const vineLeafPos = poses.map(p => {
     const ax = p.props?.vineAnchorX ?? width * 0.5
@@ -423,12 +422,12 @@ function renderVineProp(poses: readonly CapuPose[], width: number, dur: string, 
   const vineOps = poses.map(p => f1(p.props?.vineOpacity ?? 0)).join(';')
   return (
     `<g opacity="${f1(poses[0]!.props?.vineOpacity ?? 0)}">` +
-    `<animate attributeName="opacity" values="${vineOps}" keyTimes="${keyTimesStr}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
+    `<animate attributeName="opacity" values="${vineOps}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
     `<path d="${vinePaths[0]}" fill="none" stroke="#3f8f54" stroke-width="2.8" stroke-linecap="round">` +
-    `<animate attributeName="d" values="${vinePaths.join(';')}" keyTimes="${keyTimesStr}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
+    `<animate attributeName="d" values="${vinePaths.join(';')}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
     `</path>` +
     `<g transform="translate(${vineLeafPos[0]})">` +
-    `<animateTransform attributeName="transform" type="translate" values="${vineLeafPos.join(';')}" keyTimes="${keyTimesStr}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
+    `<animateTransform attributeName="transform" type="translate" values="${vineLeafPos.join(';')}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
     `<ellipse cx="-4" cy="0" rx="4.8" ry="2.0" fill="#5cb870" transform="rotate(-32 -4 0)"/>` +
     `<ellipse cx="4.2" cy="3.2" rx="4.2" ry="1.8" fill="#2e7040" transform="rotate(28 4.2 3.2)"/>` +
     `</g>` +
@@ -443,7 +442,6 @@ function renderForegroundTailCoil(
   poses: readonly CapuPose[],
   isAnim: boolean,
   dur: string,
-  keyTimesStr: string,
 ): string {
   const hasCoil = poses.some(p => (p.tailCoil?.opacity ?? 0) > 0.02)
   if (!hasCoil) return ''
@@ -464,9 +462,9 @@ function renderForegroundTailCoil(
   const opList = poses.map(p => f1(p.tailCoil?.opacity ?? 0)).join(';')
   return (
     `<g opacity="${f1(first.opacity)}">` +
-    `<animate attributeName="opacity" values="${opList}" keyTimes="${keyTimesStr}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
+    `<animate attributeName="opacity" values="${opList}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
     `<g transform="translate(${f1(first.x)},${f1(first.y)})">` +
-    `<animateTransform attributeName="transform" type="translate" values="${posList}" keyTimes="${keyTimesStr}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
+    `<animateTransform attributeName="transform" type="translate" values="${posList}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
     shape +
     `</g></g>`
   )
@@ -479,7 +477,6 @@ function renderForegroundHandGrips(
   poses: readonly CapuPose[],
   isAnim: boolean,
   dur: string,
-  keyTimesStr: string,
 ): string {
   const renderOne = (getter: (p: CapuPose) => CapuAnchorOverlay | undefined) => {
     const anyGrip = poses.some(p => (getter(p)?.opacity ?? 0) > 0.02)
@@ -502,9 +499,9 @@ function renderForegroundHandGrips(
     const opList = poses.map(p => f1(getter(p)?.opacity ?? 0)).join(';')
     return (
       `<g opacity="${f1(first.opacity)}">` +
-      `<animate attributeName="opacity" values="${opList}" keyTimes="${keyTimesStr}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
+      `<animate attributeName="opacity" values="${opList}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
       `<g transform="translate(${f1(first.x)},${f1(first.y)})">` +
-      `<animateTransform attributeName="transform" type="translate" values="${posList}" keyTimes="${keyTimesStr}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
+      `<animateTransform attributeName="transform" type="translate" values="${posList}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
       pad +
       `</g></g>`
     )
@@ -520,7 +517,6 @@ export function renderCapuScene(
   poses: readonly CapuPose[],
   width: number,
   durSec: number,
-  keyTimesStr: string,
   alert: boolean,
   celebratory: boolean,
   vignette: CapuVignette,
@@ -569,14 +565,16 @@ export function renderCapuScene(
   const dir = poses[0]!.dir
   const restExpr = poses[poses.length - 1]!.expression ?? 'calm'
 
-  const animAttr = (attr: string, getter: (pt: typeof p0) => string) =>
-    isAnim
-      ? `<animate attributeName="${attr}" values="${partsList.map(getter).join(';')}" keyTimes="${keyTimesStr}" dur="${dur}" fill="freeze" repeatCount="1"/>`
-      : ''
+  const animAttr = (attr: string, getter: (pt: typeof p0) => string) => {
+    if (!isAnim) return ''
+    const vals = partsList.map(getter)
+    if (vals.every(v => v === vals[0])) return ''
+    return `<animate attributeName="${attr}" values="${vals.join(';')}" dur="${dur}" fill="freeze" repeatCount="1"/>`
+  }
 
-  const vineSvg = isAnim ? renderVineProp(poses, width, dur, keyTimesStr) : ''
+  const vineSvg = isAnim ? renderVineProp(poses, width, dur) : ''
   const { backProps, frontProps } = isAnim
-    ? renderVignetteProps(vignette, poses, xFrom, xTo, width, dir, endStance, dur, keyTimesStr)
+    ? renderVignetteProps(vignette, poses, xFrom, xTo, width, dir, endStance, dur)
     : { backProps: '', frontProps: renderStaticRestProp(vignette, poses[0]!, xTo, width, dir, endStance) }
 
   const headContent =
@@ -586,9 +584,9 @@ export function renderCapuScene(
 
   const headBlock = isAnim
     ? `<g transform="translate(${p0.neckPos})">` +
-      `<animateTransform attributeName="transform" type="translate" values="${partsList.map(x => x.neckPos).join(';')}" keyTimes="${keyTimesStr}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
+      `<animateTransform attributeName="transform" type="translate" values="${partsList.map(x => x.neckPos).join(';')}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
       `<g>` +
-      `<animateTransform attributeName="transform" type="rotate" values="${partsList.map(x => x.headAng).join(';')}" keyTimes="${keyTimesStr}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
+      `<animateTransform attributeName="transform" type="rotate" values="${partsList.map(x => x.headAng).join(';')}" dur="${dur}" fill="freeze" repeatCount="1"/>` +
       headContent +
       `</g></g>`
     : `<g transform="translate(${p0.neckPos})"><g transform="rotate(${p0.headAng})">${headContent}</g></g>`
@@ -597,8 +595,8 @@ export function renderCapuScene(
   const rim = 'stroke="#8a6c58" stroke-width="0.82" stroke-linejoin="round"'
   const backRim = 'stroke="#634b3d" stroke-width="0.6" stroke-linejoin="round"'
 
-  const tailCoilSvg = renderForegroundTailCoil(poses, isAnim, dur, keyTimesStr)
-  const handGripsSvg = renderForegroundHandGrips(poses, isAnim, dur, keyTimesStr)
+  const tailCoilSvg = renderForegroundTailCoil(poses, isAnim, dur)
+  const handGripsSvg = renderForegroundHandGrips(poses, isAnim, dur)
 
   const capuActorCore =
     `<ellipse cx="${p0.shadowCx}" cy="${p0.shadowCy}" rx="${p0.shadowRx}" ry="2.2" fill="#0b0806" opacity="${p0.shadowOp}">` +

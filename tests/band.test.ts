@@ -8,6 +8,7 @@ import {
   CAPU_STANCES,
   CAPU_VARIETY_PERIOD,
   CAPU_VIGNETTES,
+  MAX_CAPU_SVG_CHARS,
   buildCapuRailSvg,
   capuAltText,
   nextCapuSpot,
@@ -309,7 +310,24 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
     expect(String(propOf(reopenedSvg!, 'source'))).not.toContain('fill="freeze"')
     expect(propOf(findToggle(collectNodes(treeReopened))!, 'label')).toBe('Capu ▴')
 
-    // 6. Terminal surface never shows Capu rail or desktop-only Capu toggle
+    // 6. Pressing Refresh 19 times consecutively while Capu is VISIBLE must NEVER fail Claude's
+    //    AbovePrompt <Svg> validator (131,072-char cap): every single refresh renders both the
+    //    animated Capu rail and the Refresh button intact across all 7 maneuvers, 7 stances, and 19 vignettes.
+    for (let step = 1; step <= 19; step++) {
+      await $.ui.press({ plugin: 'promptyq', key: 'pq-refresh' } as never)
+      const treeAnim = await $.ui.render(desktopEvent)
+      const nodesAnim = collectNodes(treeAnim)
+      const animSvgNode = capuSvgOf(nodesAnim)
+      expect(animSvgNode).toBeDefined()
+      const animSrc = String(propOf(animSvgNode!, 'source'))
+      expect(animSrc.length).toBeLessThanOrEqual(MAX_CAPU_SVG_CHARS)
+      expect(animSrc.length).toBeLessThan(131_072)
+      expect(animSrc).toContain('fill="freeze" repeatCount="1"')
+      const refreshBtn = nodesAnim.find(n => propOf(n, 'label') === 'Refresh')
+      expect(refreshBtn).toBeDefined()
+    }
+
+    // 7. Terminal surface never shows Capu rail or desktop-only Capu toggle
     const treeTerm = await $.ui.render(terminalEvent)
     const nodesTerm = collectNodes(treeTerm)
     expect(capuSvgOf(nodesTerm)).toBeUndefined()
@@ -388,11 +406,14 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
 
     // Render and exhaustively validate all 49 de-correlated (7 maneuvers x 7 stances) refreshes
     // (also covers all 19 vignettes, both travel directions, and both smooth corner turnarounds!)
+    expect(MAX_CAPU_SVG_CHARS).toBeLessThan(131_072)
     const actionSvgs: string[] = []
     let spot = 0
     for (let tick = 1; tick <= 49; tick++) {
       const next = nextCapuSpot(spot)
       const svg = buildCapuRailSvg(next, spot, tick, false)
+      expect(svg.length).toBeLessThanOrEqual(110_000)
+      expect(svg.length).toBeLessThanOrEqual(MAX_CAPU_SVG_CHARS)
       expect(svg).toContain('fill="freeze" repeatCount="1"')
       expect(svg).toContain('<animate attributeName="d"')
       expect(svg).not.toContain('additive="sum"')
@@ -402,6 +423,11 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
       actionSvgs.push(svg)
       spot = next
     }
+
+    // Worst-case heavy scene (vine_pendulum + stack_brackets_juggle + alert + celebratory) stays well below 128 KiB
+    const heavySvg = buildCapuRailSvg(10, 9, 202, false, 720, { alert: true, celebratory: true })
+    expect(heavySvg.length).toBeLessThanOrEqual(110_000)
+    expect(heavySvg).toContain('fill="freeze" repeatCount="1"')
 
     // Verify signature dev/tech vignettes render crisply
     expect(actionSvgs[0]).toContain('#d49b54') // tick 1: diff_magnifier brass lens
@@ -456,33 +482,13 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
     const infTickSvg = buildCapuRailSvg(1, 0, Number.POSITIVE_INFINITY, false)
     expect(infTickSvg).not.toContain('fill="freeze"')
 
-    // AUTOMATED SMOOTHNESS & TOPOLOGY GATE across all 84 rendered SVGs:
-    // 1. Invariant path command topology + exact values/keyTimes parity.
+    // AUTOMATED SMOOTHNESS & TOPOLOGY GATE across all 49 rendered SVGs:
+    // 1. Invariant path command topology + consistent frame count across all uniform SMIL animations.
     // 2. Bounded frame-to-frame head displacement & rotation (mathematically proves zero sudden snaps/teleports!).
     const cmdSeq = (d: string) => d.replace(/[^A-Za-z]/g, '')
-    const headAnimRe = /<animateTransform attributeName="transform" type="translate" values="([^"]+)" keyTimes="[^"]+" dur="[^"]+" fill="freeze" repeatCount="1"\/><g><animateTransform attributeName="transform" type="rotate" values="([^"]+)"/
+    const headAnimRe = /<animateTransform attributeName="transform" type="translate" values="([^"]+)" dur="[^"]+" fill="freeze" repeatCount="1"\/><g><animateTransform attributeName="transform" type="rotate" values="([^"]+)"/
     for (let idx = 0; idx < actionSvgs.length; idx++) {
       const svg = actionSvgs[idx]!
-      const pathAnimRe = /<path(?![^>]*\/>)[^>]*\sd="([^"]+)"[^>]*><animate attributeName="d" values="([^"]+)" keyTimes="([^"]+)"/g
-      let matched = 0
-      for (const m of svg.matchAll(pathAnimRe)) {
-        matched += 1
-        const baseCmds = cmdSeq(m[1]!)
-        const frames = m[2]!.split(';')
-        const times = m[3]!.split(';')
-        expect(frames.length).toBe(times.length)
-        for (const frame of frames) {
-          expect(cmdSeq(frame)).toBe(baseCmds)
-        }
-      }
-      expect(matched).toBeGreaterThan(8)
-
-      const tfAnimRe = /<animateTransform[^>]*values="([^"]+)" keyTimes="([^"]+)"/g
-      for (const m of svg.matchAll(tfAnimRe)) {
-        expect(m[1]!.split(';').length).toBe(m[2]!.split(';').length)
-      }
-
-      // Check head trajectory smoothness (max step <= 13px and max angle delta <= 22 deg per frame!)
       const hm = svg.match(headAnimRe)
       expect(hm).not.toBeNull()
       const pts = hm![1]!.split(';').map(pair => {
@@ -490,7 +496,29 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
         return { x: x!, y: y! }
       })
       const angs = hm![2]!.split(';').map(Number)
-      expect(pts.length).toBeGreaterThanOrEqual(55)
+      const expectedFrames = pts.length
+      expect(expectedFrames).toBeGreaterThanOrEqual(55)
+      expect(angs.length).toBe(expectedFrames)
+
+      const pathAnimRe = /<path(?![^>]*\/>)[^>]*\sd="([^"]+)"[^>]*><animate attributeName="d" values="([^"]+)" dur="[^"]+" fill="freeze"/g
+      let matched = 0
+      for (const m of svg.matchAll(pathAnimRe)) {
+        matched += 1
+        const baseCmds = cmdSeq(m[1]!)
+        const frames = m[2]!.split(';')
+        expect(frames.length).toBe(expectedFrames)
+        for (const frame of frames) {
+          expect(cmdSeq(frame)).toBe(baseCmds)
+        }
+      }
+      expect(matched).toBeGreaterThan(8)
+
+      const tfAnimRe = /<animateTransform[^>]*values="([^"]+)" dur="[^"]+" fill="freeze"/g
+      for (const m of svg.matchAll(tfAnimRe)) {
+        expect(m[1]!.split(';').length).toBe(expectedFrames)
+      }
+
+      // Check head trajectory smoothness (max step <= 13px and max angle delta <= 22 deg per frame!)
       for (let f = 1; f < pts.length; f++) {
         const dist = Math.hypot(pts[f]!.x - pts[f - 1]!.x, pts[f]!.y - pts[f - 1]!.y)
         const dAng = Math.abs(angs[f]! - angs[f - 1]!)
