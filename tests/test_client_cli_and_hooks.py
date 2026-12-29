@@ -1148,7 +1148,7 @@ def test_pq_score_json_formatted_polluted_and_cp1252_ascii_fallback(
     assert "#" in ascii_out
 
 
-def test_macos_mini_swift_user_agent_cache_clear_and_midnight_navy() -> None:
+def test_macos_mini_swift_user_agent_cache_clear_and_claude_charcoal() -> None:
     repo_root = Path(__file__).resolve().parent.parent
     swift_path = repo_root / "macos-mini" / "Sources" / "main.swift"
     assert swift_path.is_file()
@@ -1166,11 +1166,18 @@ def test_macos_mini_swift_user_agent_cache_clear_and_midnight_navy() -> None:
     # Ignores local cache data when loading
     assert ".reloadIgnoringLocalCacheData" in src
 
-    # Midnight-navy backing (#0b1120 -> srgbRed: 11.0 / 255.0, green: 17.0 / 255.0, blue: 32.0 / 255.0)
-    assert "srgbRed: 11.0 / 255.0" in src
-    assert "green: 17.0 / 255.0" in src
-    assert "blue: 32.0 / 255.0" in src
+    # Claude Code warm charcoal dark (#1a1918 -> 26, 25, 24) & warm parchment light (#f5f4ef)
+    assert "srgbRed: 26.0 / 255.0" in src
+    assert "green: 25.0 / 255.0" in src
+    assert "blue: 24.0 / 255.0" in src
     assert "underPageBackgroundColor" in src
+    assert "#1a1918" in src
+    assert "#d97757" in src
+    assert "#c96442" in src
+    assert "#f5f4ef" in src
+    assert "srgbRed: 11.0 / 255.0" not in src
+    assert "#0b1120" not in src.lower()
+    assert "rgba(11, 17, 32" not in src
 
 
 # --------------------------------------------------------------------------------------
