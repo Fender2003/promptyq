@@ -24,7 +24,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import posixpath
 import re
+import secrets
 import shutil
 import sqlite3
 import time
@@ -186,6 +188,295 @@ _USER_REQ_INNER_RE = re.compile(r"<(?:user_request|user_query)>(.*?)</(?:user_re
 _IDE_TAG_ONLY_RE = re.compile(r"^\s*(?:<ide_[a-z0-9_]+[^>]*>.*?</ide_[a-z0-9_]+>\s*)+$", re.S | re.I)
 _AG_CONV_ID_RE = re.compile(r"provider-instance(?:%3A|:)antigravity(?:%3A|:)([0-9a-fA-F-]{8,64})")
 _AG_WORKSPACE_RE = re.compile(r"Active Workspaces:\s*\n\s*-\s*([^\n\r]+)", re.I)
+_HOST_LABEL_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$")
+_UNIFIED_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@", re.M)
+_OS_HOME_PREFIX_RE = re.compile(r"^(?:[a-zA-Z]:)?/(?:Users|home)/[^/]+/", re.I)
+_WIN_DRIVE_PREFIX_RE = re.compile(r"^[a-zA-Z]:/")
+_T3_MAX_FILE_DIFF_CHARS = 16_000
+_T3_MAX_TURN_DIFF_CHARS = 64_000
+_FAILED_ITEM_STATUSES = frozenset({"failed", "error", "cancelled", "canceled", "rejected"})
+
+
+def _safe_nonneg_int(val: Any) -> int:
+    """Safely parse a non-negative integer (rejects bool and non-numeric values like git binary '-')."""
+    if isinstance(val, bool) or val is None:
+        return 0
+    try:
+        return max(0, int(val))
+    except (TypeError, ValueError):
+        return 0
+
+
+def sanitize_host_label(raw: Optional[str]) -> str:
+    """Validate and return a short non-PII machine/environment label (e.g. 'vps', 'devbox-1')."""
+    cleaned = str(raw or "").strip()
+    if not cleaned or not _HOST_LABEL_RE.fullmatch(cleaned):
+        return ""
+    return cleaned
+
+
+def _strip_prefix_norm(raw: str, prefix: str) -> Optional[str]:
+    """Strip directory ``prefix`` from ``raw`` (handling macOS /private symlinks and Windows drive case)."""
+    if not prefix:
+        return None
+    p = _norm_slashes(prefix).rstrip("/")
+    if not p:
+        return None
+    candidates = [p]
+    try:
+        rp = _norm_slashes(str(Path(prefix).expanduser().resolve())).rstrip("/")
+        if rp and rp not in candidates:
+            candidates.append(rp)
+    except OSError:
+        pass
+    if p.startswith("/private/"):
+        candidates.append(p[len("/private"):])
+    elif p.startswith(("/var/", "/tmp/")):
+        candidates.append("/private" + p)
+
+    raw_low = raw.lower()
+    for cand in candidates:
+        if raw.startswith(cand + "/"):
+            return raw[len(cand) + 1 :]
+        if _WIN_DRIVE_PREFIX_RE.match(cand) and raw_low.startswith(cand.lower() + "/"):
+            return raw[len(cand) + 1 :]
+    return None
+
+
+def _relativize_diff_path(
+    path: str,
+    *,
+    ws_root: str = "",
+    home_dir: Optional[str | Path] = None,
+    strip_diff_prefix: bool = False,
+) -> str:
+    """Strip workspace root or OS home prefixes so emitted diff headers stay repo-relative and traversal-free."""
+    raw = _norm_slashes(str(path or "").split("\t", 1)[0])
+    if not raw or raw == "/dev/null":
+        return ""
+    if strip_diff_prefix and raw.startswith(("a/", "b/")):
+        raw = raw[2:]
+
+    stripped = _strip_prefix_norm(raw, ws_root)
+    if stripped is not None:
+        raw = stripped
+    else:
+        home_stripped = _strip_prefix_norm(raw, str(_home_root(home_dir)))
+        if home_stripped is not None:
+            raw = home_stripped
+        else:
+            raw = _OS_HOME_PREFIX_RE.sub("", raw)
+            raw = _WIN_DRIVE_PREFIX_RE.sub("", raw)
+
+    # Collapse slashes and reject any path-traversal escape via `..`
+    raw = raw.lstrip("/")
+    if not raw:
+        return ""
+    norm = posixpath.normpath(raw)
+    if norm in ("", ".", "..") or norm.startswith("../"):
+        return ""
+    return norm
+
+
+def _split_t3code_diff_blocks(lines: List[str]) -> List[List[str]]:
+    """Split a multi-file unified diff string into per-file blocks safely."""
+    blocks: List[List[str]] = []
+    cur: List[str] = []
+    in_hunk = False
+    has_git_hdr = False
+    for idx, line in enumerate(lines):
+        is_git_start = line.startswith("diff --git ")
+        is_headerless_start = (
+            not is_git_start
+            and line.startswith("--- ")
+            and idx + 1 < len(lines)
+            and lines[idx + 1].startswith("+++ ")
+            and (
+                not cur
+                or (
+                    in_hunk
+                    and idx + 2 < len(lines)
+                    and bool(_UNIFIED_HUNK_RE.match(lines[idx + 2]))
+                )
+            )
+        )
+        if is_git_start or (is_headerless_start and cur and (in_hunk or has_git_hdr)):
+            if cur:
+                blocks.append(cur)
+            cur = [line]
+            in_hunk = False
+            has_git_hdr = is_git_start
+            continue
+        if line.startswith("@@ "):
+            in_hunk = True
+        cur.append(line)
+    if cur:
+        blocks.append(cur)
+    return blocks
+
+
+def _normalize_single_t3code_diff_block(
+    file_name: str,
+    lines: List[str],
+    *,
+    ws_root: str = "",
+    home_dir: Optional[str | Path] = None,
+    max_chars: int = _T3_MAX_FILE_DIFF_CHARS,
+) -> Optional[Dict[str, Any]]:
+    raw_block = "\n".join(lines)
+    has_git_hdr = bool(lines) and lines[0].startswith("diff --git ")
+    if not has_git_hdr and not _UNIFIED_HUNK_RE.search(raw_block):
+        return None
+
+    status = "modified"
+    added = 0
+    removed = 0
+    hunk_start_idx: Optional[int] = None
+    in_hunk = False
+    header_rel = ""
+    old_header_rel = ""
+    rename_from = ""
+    rename_to = ""
+
+    for idx, line in enumerate(lines):
+        if not in_hunk:
+            if line.startswith("@@ "):
+                hunk_start_idx = idx
+                in_hunk = True
+                continue
+            if line.startswith("diff --git "):
+                parts = line.split(" b/", 1)
+                if len(parts) == 2 and not header_rel:
+                    header_rel = _relativize_diff_path(
+                        parts[1], ws_root=ws_root, home_dir=home_dir, strip_diff_prefix=False
+                    )
+            elif line.startswith("new file mode"):
+                status = "added"
+            elif line.startswith("deleted file mode"):
+                status = "deleted"
+            elif line.startswith("rename from "):
+                rename_from = _relativize_diff_path(
+                    line[len("rename from "):], ws_root=ws_root, home_dir=home_dir, strip_diff_prefix=False
+                )
+            elif line.startswith("rename to "):
+                status = "renamed"
+                rename_to = _relativize_diff_path(
+                    line[len("rename to "):], ws_root=ws_root, home_dir=home_dir, strip_diff_prefix=False
+                )
+                if rename_to:
+                    header_rel = rename_to
+            elif line.startswith("--- "):
+                tgt = line[4:].strip().split("\t", 1)[0].strip()
+                if tgt == "/dev/null":
+                    status = "added"
+                elif not old_header_rel:
+                    old_header_rel = _relativize_diff_path(
+                        tgt, ws_root=ws_root, home_dir=home_dir, strip_diff_prefix=True
+                    )
+            elif line.startswith("+++ "):
+                tgt = line[4:].strip().split("\t", 1)[0].strip()
+                if tgt == "/dev/null":
+                    status = "deleted"
+                else:
+                    cand = _relativize_diff_path(
+                        tgt, ws_root=ws_root, home_dir=home_dir, strip_diff_prefix=True
+                    )
+                    if cand:
+                        header_rel = cand
+            continue
+
+        # Inside a unified diff hunk: count every added/removed line accurately
+        if line.startswith("@@ "):
+            continue
+        if line.startswith("+"):
+            added += 1
+        elif line.startswith("-"):
+            removed += 1
+
+    rel = header_rel or old_header_rel or _relativize_diff_path(
+        file_name, ws_root=ws_root, home_dir=home_dir, strip_diff_prefix=False
+    )
+    if not rel:
+        return None
+
+    old_path = rename_from or old_header_rel or rel
+    old_hdr = "--- /dev/null" if status == "added" else f"--- a/{old_path}"
+    new_hdr = "+++ /dev/null" if status == "deleted" else f"+++ b/{rel}"
+    body_lines = lines[hunk_start_idx:] if hunk_start_idx is not None else []
+    header_lines = [f"diff --git a/{old_path} b/{rel}"]
+    if status == "added":
+        header_lines.append("new file mode 100644")
+    elif status == "deleted":
+        header_lines.append("deleted file mode 100644")
+    elif status == "renamed" and rename_from and rename_to:
+        header_lines.append(f"rename from {rename_from}")
+        header_lines.append(f"rename to {rename_to}")
+    if body_lines:
+        header_lines.extend([old_hdr, new_hdr])
+    patch_text = "\n".join(header_lines + body_lines)
+
+    truncated = False
+    if len(patch_text) > max_chars:
+        cut = patch_text.rfind("\n", 0, max_chars)
+        patch_text = patch_text[: cut if cut > 0 else max_chars]
+        truncated = True
+
+    return {
+        "path": rel,
+        "status": status,
+        "added": added,
+        "removed": removed,
+        "patch": patch_text,
+        "truncated": truncated,
+    }
+
+
+def _normalize_t3code_diff_blocks(
+    file_name: str,
+    diff_str: str,
+    *,
+    ws_root: str = "",
+    home_dir: Optional[str | Path] = None,
+    max_chars: int = _T3_MAX_FILE_DIFF_CHARS,
+) -> List[Dict[str, Any]]:
+    """Convert a single- or multi-file T3 Code ``diffStr`` into redacted canonical unified git diff blocks."""
+    raw_diff = str(diff_str or "").strip("\r\n")
+    if not raw_diff:
+        return []
+    redacted = redact_sensitive_text(raw_diff)
+    blocks = _split_t3code_diff_blocks(redacted.splitlines())
+    out: List[Dict[str, Any]] = []
+    for blk in blocks:
+        fallback_name = file_name if len(blocks) == 1 else ""
+        parsed = _normalize_single_t3code_diff_block(
+            fallback_name,
+            blk,
+            ws_root=ws_root,
+            home_dir=home_dir,
+            max_chars=max_chars,
+        )
+        if parsed is not None:
+            out.append(parsed)
+    return out
+
+
+def _normalize_t3code_diff_str(
+    file_name: str,
+    diff_str: str,
+    *,
+    ws_root: str = "",
+    home_dir: Optional[str | Path] = None,
+    max_chars: int = _T3_MAX_FILE_DIFF_CHARS,
+) -> Optional[Dict[str, Any]]:
+    """Return the first normalized diff block for single-file callers."""
+    blocks = _normalize_t3code_diff_blocks(
+        file_name,
+        diff_str,
+        ws_root=ws_root,
+        home_dir=home_dir,
+        max_chars=max_chars,
+    )
+    return blocks[0] if blocks else None
 
 
 def _iso_now() -> str:
@@ -383,7 +674,11 @@ def extract_cursor_human_prompt(raw: str) -> str:
 # --------------------------------------------------------------------------------------
 
 def default_t3_userdata_dirs(home_dir: Optional[str | Path] = None) -> List[Path]:
-    env_dir = os.environ.get("PROMPTYQ_T3_DIR") or os.environ.get("T3_USERDATA_DIR")
+    env_dir = (
+        os.environ.get("PROMPTYQ_T3_DIR")
+        or os.environ.get("T3_USERDATA_DIR")
+        or os.environ.get("T3_STATE_DIR")
+    )
     if env_dir:
         return [Path(env_dir).expanduser()]
     home = _home_root(home_dir)
@@ -392,7 +687,19 @@ def default_t3_userdata_dirs(home_dir: Optional[str | Path] = None) -> List[Path
     if appdata:
         cands.append(Path(appdata) / "T3 Code" / "userdata")
         cands.append(Path(appdata) / "t3-code" / "userdata")
-    cands.append(home / "Library" / "Application Support" / "T3 Code" / "userdata")
+    xdg_cfg = os.environ.get("XDG_CONFIG_HOME")
+    if xdg_cfg:
+        cands.append(Path(xdg_cfg) / "T3 Code" / "userdata")
+        cands.append(Path(xdg_cfg) / "t3-code" / "userdata")
+    xdg_data = os.environ.get("XDG_DATA_HOME")
+    if xdg_data:
+        cands.append(Path(xdg_data) / "t3-code" / "userdata")
+    cands.extend([
+        home / ".config" / "T3 Code" / "userdata",
+        home / ".config" / "t3-code" / "userdata",
+        home / ".local" / "share" / "t3-code" / "userdata",
+        home / "Library" / "Application Support" / "T3 Code" / "userdata",
+    ])
     out: List[Path] = []
     seen: set[str] = set()
     for p in cands:
@@ -1426,10 +1733,12 @@ def extract_t3code_session_events(
     *,
     user_id: str,
     home_dir: Optional[str | Path] = None,
+    host_label: Optional[str] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    """Extract canonical PromptyQ events for one T3 Code thread (with Antigravity token enrichment)."""
+    """Extract canonical PromptyQ events (including file diffs and checkpoints) for one T3 Code thread."""
     raw_tid = thread_id[3:] if thread_id.startswith("t3:") else thread_id
     session_id = f"t3:{raw_tid}"
+    clean_host = sanitize_host_label(host_label)
     conn = _open_sqlite_readonly(db_path)
     if conn is None:
         return [], {}
@@ -1445,6 +1754,7 @@ def extract_t3code_session_events(
             return [], {}
         has_projects_tbl = "projection_projects" in tables
         has_items_tbl = "orchestration_v2_projection_turn_items" in tables
+        has_checkpoints_tbl = "orchestration_v2_projection_checkpoints" in tables
         if has_projects_tbl:
             trow = conn.execute(
                 """
@@ -1481,6 +1791,8 @@ def extract_t3code_session_events(
             "provider": agent_provider,
             "title": _clean_preview(redact_sensitive_text(str(trow["title"] or "")), 84),
         }
+        if clean_host:
+            meta["host_label"] = clean_host
 
         msgs = conn.execute(
             """
@@ -1506,6 +1818,21 @@ def extract_t3code_session_events(
             else []
         )
 
+        checkpoints: List[Any] = []
+        if has_checkpoints_tbl:
+            try:
+                checkpoints = conn.execute(
+                    """
+                    SELECT checkpoint_id, run_id, status, captured_at, payload_json
+                    FROM orchestration_v2_projection_checkpoints
+                    WHERE thread_id = ?
+                    ORDER BY captured_at ASC, rowid ASC
+                    """,
+                    (raw_tid,),
+                ).fetchall()
+            except sqlite3.Error:
+                checkpoints = []
+
         # Map run_id -> turn_index from ordered user messages
         run_to_turn: Dict[str, int] = {}
         turn_index = 0
@@ -1529,6 +1856,18 @@ def extract_t3code_session_events(
                 if rid:
                     run_to_turn[rid] = turn_index
                 redacted = redact_sensitive_text(text)
+                prompt_payload: Dict[str, Any] = {
+                    "provider": agent_provider,
+                    "agent": "t3code",
+                    "source": "tailer",
+                    "cwd": ws_root,
+                    "project": proj,
+                    "prompt": redacted,
+                    "text": redacted,
+                    "thread_title": meta["title"],
+                }
+                if clean_host:
+                    prompt_payload["host_label"] = clean_host
                 events.append({
                     "id": make_shared_event_id("t3code", session_id, "prompt_submitted", extra={"msg": str(m["message_id"])}),
                     "session_id": session_id,
@@ -1536,16 +1875,7 @@ def extract_t3code_session_events(
                     "turn_index": turn_index,
                     "event_type": "prompt_submitted",
                     "timestamp": ts,
-                    "payload": {
-                        "provider": agent_provider,
-                        "agent": "t3code",
-                        "source": "tailer",
-                        "cwd": ws_root,
-                        "project": proj,
-                        "prompt": redacted,
-                        "text": redacted,
-                        "thread_title": meta["title"],
-                    },
+                    "payload": prompt_payload,
                 })
             elif role == "assistant":
                 t_idx = run_to_turn.get(rid, max(1, turn_index))
@@ -1568,6 +1898,19 @@ def extract_t3code_session_events(
                         },
                     })
 
+        # Accumulate per-turn file diffs from file_change turn items + git checkpoints
+        # turn_diffs[t_idx] = {"ts": str, "patches": List[str], "files": Dict[path, dict], "truncated": bool}
+        turn_diffs: Dict[int, Dict[str, Any]] = {}
+
+        def _ensure_turn_diff(t_i: int, ts_val: str) -> Dict[str, Any]:
+            bucket = turn_diffs.get(t_i)
+            if bucket is None:
+                bucket = {"ts": ts_val, "patches": [], "files": {}, "truncated": False}
+                turn_diffs[t_i] = bucket
+            elif ts_val > bucket["ts"]:
+                bucket["ts"] = ts_val
+            return bucket
+
         # Discover any linked Antigravity conversation IDs for exact token/cache enrichment
         ag_conv_ids: List[str] = []
         seen_ag: set[str] = set()
@@ -1579,6 +1922,7 @@ def extract_t3code_session_events(
                 ag_conv_ids.append(m_ag.group(1))
 
             itype = str(it["type"] or "").lower()
+            istatus = str(it["status"] or "").lower()
             rid = str(it["run_id"] or "")
             t_idx = run_to_turn.get(rid, max(1, turn_index))
             ts = _normalize_timestamp(it["updated_at"])
@@ -1594,7 +1938,7 @@ def extract_t3code_session_events(
             if itype == "command_execution":
                 cmd = redact_sensitive_text(str(pobj.get("input") or ""))
                 exit_code = pobj.get("exitCode")
-                exit_int = int(exit_code) if isinstance(exit_code, int) else (0 if str(it["status"]) == "completed" else None)
+                exit_int = int(exit_code) if isinstance(exit_code, int) else (0 if istatus == "completed" else None)
                 out_preview = redact_sensitive_text(str(pobj.get("output") or "")[:400])
                 ev_type = "test_run" if _is_test_command(cmd) else "command_completed"
                 events.append({
@@ -1618,8 +1962,43 @@ def extract_t3code_session_events(
                     },
                 })
             elif itype == "file_change":
+                if istatus in _FAILED_ITEM_STATUSES:
+                    continue
                 fname = str(pobj.get("fileName") or pobj.get("path") or "").strip()
-                if fname:
+                raw_diff = str(pobj.get("diffStr") or pobj.get("diff") or pobj.get("patch") or "")
+                parsed_blocks = _normalize_t3code_diff_blocks(
+                    fname,
+                    raw_diff,
+                    ws_root=ws_root,
+                    home_dir=home_dir,
+                )
+                if parsed_blocks:
+                    bucket = _ensure_turn_diff(t_idx, ts)
+                    file_paths: List[str] = []
+                    total_added = 0
+                    total_removed = 0
+                    for pb in parsed_blocks:
+                        rp = pb["path"]
+                        if rp not in file_paths:
+                            file_paths.append(rp)
+                        total_added += pb["added"]
+                        total_removed += pb["removed"]
+                        bucket["patches"].append(pb["patch"])
+                        if pb["truncated"]:
+                            bucket["truncated"] = True
+                        existing_meta = bucket["files"].get(rp)
+                        if existing_meta is None:
+                            bucket["files"][rp] = {
+                                "path": rp,
+                                "status": pb["status"],
+                                "added": pb["added"],
+                                "removed": pb["removed"],
+                            }
+                        else:
+                            existing_meta["added"] = int(existing_meta.get("added") or 0) + pb["added"]
+                            existing_meta["removed"] = int(existing_meta.get("removed") or 0) + pb["removed"]
+                            if pb["status"] != "modified":
+                                existing_meta["status"] = pb["status"]
                     events.append({
                         "id": make_shared_event_id("t3code", session_id, "file_edited", extra={"item": iid}),
                         "session_id": session_id,
@@ -1634,10 +2013,44 @@ def extract_t3code_session_events(
                             "cwd": ws_root,
                             "project": proj,
                             "tool_name": "edit_file",
-                            "file_path": fname,
-                            "files": [fname],
+                            "file_path": file_paths[0],
+                            "files": file_paths,
+                            "added": total_added,
+                            "removed": total_removed,
+                            "has_diff": True,
                         },
                     })
+                else:
+                    rel_path = _relativize_diff_path(
+                        fname, ws_root=ws_root, home_dir=home_dir, strip_diff_prefix=False
+                    )
+                    if rel_path:
+                        events.append({
+                            "id": make_shared_event_id("t3code", session_id, "file_edited", extra={"item": iid}),
+                            "session_id": session_id,
+                            "user_id": user_id,
+                            "turn_index": t_idx,
+                            "event_type": "file_edited",
+                            "timestamp": ts,
+                            "payload": {
+                                "provider": agent_provider,
+                                "agent": "t3code",
+                                "source": "tailer",
+                                "cwd": ws_root,
+                                "project": proj,
+                                "tool_name": "edit_file",
+                                "file_path": rel_path,
+                                "files": [rel_path],
+                            },
+                        })
+                        bucket = _ensure_turn_diff(t_idx, ts)
+                        if rel_path not in bucket["files"]:
+                            bucket["files"][rel_path] = {
+                                "path": rel_path,
+                                "status": "modified",
+                                "added": 0,
+                                "removed": 0,
+                            }
             elif itype == "subagent":
                 # Structured child execution telemetry only — NEVER a user prompt!
                 sub_id = str(pobj.get("subagentId") or pobj.get("childThreadId") or iid)
@@ -1663,6 +2076,104 @@ def extract_t3code_session_events(
                         "status": str(pobj.get("status") or it["status"] or "completed"),
                     },
                 })
+
+        # Merge checkpoint file summaries (captures shell/script edits even when no file_change item ran)
+        for cp in checkpoints:
+            cstatus = str(cp["status"] or "").lower()
+            if cstatus in _FAILED_ITEM_STATUSES:
+                continue
+            rid = str(cp["run_id"] or "")
+            t_idx = run_to_turn.get(rid, max(1, turn_index))
+            ts = _normalize_timestamp(cp["captured_at"])
+            cp_obj: Dict[str, Any] = {}
+            if cp["payload_json"]:
+                try:
+                    loaded = json.loads(cp["payload_json"])
+                    if isinstance(loaded, dict):
+                        cp_obj = loaded
+                except json.JSONDecodeError:
+                    pass
+            cp_files = cp_obj.get("files")
+            if not isinstance(cp_files, list) or not cp_files:
+                continue
+            bucket = _ensure_turn_diff(t_idx, ts)
+            for cf in cp_files:
+                if not isinstance(cf, dict):
+                    continue
+                cf_path = _relativize_diff_path(
+                    str(cf.get("path") or cf.get("fileName") or ""),
+                    ws_root=ws_root,
+                    home_dir=home_dir,
+                )
+                if not cf_path:
+                    continue
+                raw_kind = str(cf.get("kind") or cf.get("status") or "modified").lower()
+                cf_status = {
+                    "add": "added",
+                    "added": "added",
+                    "create": "added",
+                    "delete": "deleted",
+                    "deleted": "deleted",
+                    "remove": "deleted",
+                    "rename": "renamed",
+                    "renamed": "renamed",
+                }.get(raw_kind, "modified")
+                cf_added = _safe_nonneg_int(cf.get("additions") if cf.get("additions") is not None else cf.get("added"))
+                cf_removed = _safe_nonneg_int(cf.get("deletions") if cf.get("deletions") is not None else cf.get("removed"))
+                existing_meta = bucket["files"].get(cf_path)
+                if existing_meta is None:
+                    bucket["files"][cf_path] = {
+                        "path": cf_path,
+                        "status": cf_status,
+                        "added": cf_added,
+                        "removed": cf_removed,
+                    }
+                else:
+                    existing_meta["added"] = max(int(existing_meta.get("added") or 0), cf_added)
+                    existing_meta["removed"] = max(int(existing_meta.get("removed") or 0), cf_removed)
+                    if existing_meta.get("status") == "modified" and cf_status != "modified":
+                        existing_meta["status"] = cf_status
+
+        # Emit one canonical diff_snapshot per turn with changed files (consumed by Core Engine AST & domain packs)
+        for t_i in sorted(turn_diffs):
+            bucket = turn_diffs[t_i]
+            files_list = list(bucket["files"].values())
+            if not files_list:
+                continue
+            combined_patch = "\n".join(bucket["patches"])
+            truncated = bool(bucket["truncated"])
+            if len(combined_patch) > _T3_MAX_TURN_DIFF_CHARS:
+                cut = combined_patch.rfind("\n", 0, _T3_MAX_TURN_DIFF_CHARS)
+                combined_patch = combined_patch[: cut if cut > 0 else _T3_MAX_TURN_DIFF_CHARS]
+                truncated = True
+            diff_payload: Dict[str, Any] = {
+                "provider": agent_provider,
+                "agent": "t3code",
+                "source": "t3code_file_change",
+                "cwd": ws_root,
+                "project": proj,
+                "patch": combined_patch,
+                "files": files_list,
+                "truncated": truncated,
+            }
+            if clean_host:
+                diff_payload["host_label"] = clean_host
+            diff_digest = hashlib.sha256(
+                json.dumps(
+                    {"patch": combined_patch, "files": files_list},
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            ).hexdigest()[:12]
+            events.append({
+                "id": make_shared_event_id("t3code", session_id, "diff_snapshot", extra={"t": t_i, "h": diff_digest}),
+                "session_id": session_id,
+                "user_id": user_id,
+                "turn_index": t_i,
+                "event_type": "diff_snapshot",
+                "timestamp": bucket["ts"],
+                "payload": diff_payload,
+            })
 
         # Enrich with exact token/cache/model metrics from linked Antigravity brain transcripts
         for conv_id in ag_conv_ids:
@@ -2440,6 +2951,7 @@ def evaluate_session_local(
     server_url: Optional[str] = None,
     home_dir: Optional[str | Path] = None,
     spool: Optional[SpoolDB] = None,
+    host_label: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Ingest, upload, and trigger evaluation for ONE explicitly selected local session."""
     agent_norm = str(agent or "").strip().lower()
@@ -2469,10 +2981,11 @@ def evaluate_session_local(
         }
 
     cfg_override = (Path(home_dir).expanduser() / ".promptyq" / "config.json") if home_dir is not None else None
-    cfg = load_config(cfg_override) if (cfg_override is not None and cfg_override.is_file()) else load_config()
+    cfg = load_config(cfg_override) if cfg_override is not None else load_config()
     uid = resolve_user_id(cfg)
     eff_server = (server_url or resolve_server_url(cfg)).strip().rstrip("/")
     token = resolve_token(cfg)
+    eff_host_label = sanitize_host_label(host_label if host_label is not None else cfg.get("host_label"))
     db = spool or SpoolDB(promptyq_home() / "spool.sqlite3" if home_dir is None else Path(home_dir).expanduser() / ".promptyq" / "spool.sqlite3")
 
     events_queued = 0
@@ -2511,13 +3024,14 @@ def evaluate_session_local(
                 )
             events_queued = int(st.events_emitted)
             prompts_count = int(discovered.get("prompt_count") or 0) if discovered else 0
-            # Re-normalize scratch project ID on buffered rows for this session if it's folderless
-            if discovered and discovered.get("is_scratch"):
+            # Re-normalize scratch project ID and optional host_label on buffered rows for this session
+            if (discovered and discovered.get("is_scratch")) or eff_host_label:
                 _retag_spool_session_project(
                     db,
                     sid_req,
-                    GENERAL_SCRATCH_PROJECT_ID,
-                    GENERAL_SCRATCH_PROJECT_NAME,
+                    GENERAL_SCRATCH_PROJECT_ID if (discovered and discovered.get("is_scratch")) else None,
+                    GENERAL_SCRATCH_PROJECT_NAME if (discovered and discovered.get("is_scratch")) else None,
+                    host_label=eff_host_label,
                 )
             proj = {
                 "id": str(discovered["project_id"]) if discovered else GENERAL_SCRATCH_PROJECT_ID,
@@ -2540,7 +3054,13 @@ def evaluate_session_local(
                     pass
     else:
         if agent_norm == "t3code":
-            extracted, meta = extract_t3code_session_events(src_path, sid_req, user_id=uid, home_dir=home_dir)
+            extracted, meta = extract_t3code_session_events(
+                src_path,
+                sid_req,
+                user_id=uid,
+                home_dir=home_dir,
+                host_label=eff_host_label,
+            )
         elif agent_norm == "antigravity":
             extracted, meta = extract_antigravity_session_events(src_path, user_id=uid, home_dir=home_dir)
         elif agent_norm == "cursor":
@@ -2550,6 +3070,10 @@ def evaluate_session_local(
         else:
             return {"ok": False, "error": f"unsupported agent '{agent_norm}'"}
 
+        if eff_host_label and extracted and agent_norm != "t3code":
+            for ev in extracted:
+                if ev.get("event_type") == "prompt_submitted" and isinstance(ev.get("payload"), dict):
+                    ev["payload"]["host_label"] = eff_host_label
         if extracted:
             db.enqueue_events_batch(extracted)
         events_queued = len(extracted)
@@ -2596,7 +3120,7 @@ def evaluate_session_local(
             session_id=final_sid,
         )
 
-    return {
+    out_res: Dict[str, Any] = {
         "ok": True,
         "agent": agent_norm,
         "agent_label": AGENT_LABEL_MAP.get(agent_norm, agent_norm),
@@ -2610,10 +3134,20 @@ def evaluate_session_local(
         "flush": flush_res,
         "refresh": {"ok": bool(refresh_res.get("ok")), "error": refresh_res.get("error")},
     }
+    if eff_host_label:
+        out_res["host_label"] = eff_host_label
+    return out_res
 
 
-def _retag_spool_session_project(db: SpoolDB, session_id: str, project_id: str, project_name: str) -> None:
-    """Normalize buffered events for an explicitly selected scratch session to ``general-scratch``."""
+def _retag_spool_session_project(
+    db: SpoolDB,
+    session_id: str,
+    project_id: Optional[str],
+    project_name: Optional[str],
+    *,
+    host_label: str = "",
+) -> None:
+    """Normalize buffered events for an explicitly selected session (scratch project and/or host_label)."""
     try:
         with db._connect() as conn:
             rows = conn.execute("SELECT id, payload FROM buffered_events").fetchall()
@@ -2627,17 +3161,250 @@ def _retag_spool_session_project(db: SpoolDB, session_id: str, project_id: str, 
                 payload = ev.get("payload")
                 if not isinstance(payload, dict):
                     continue
-                proj = payload.get("project")
-                if not isinstance(proj, dict):
-                    proj = {}
-                proj["id"] = project_id
-                proj["name"] = project_name
-                proj["is_scratch"] = True
-                payload["project"] = proj
-                payload["project_id"] = project_id
-                conn.execute(
-                    "UPDATE buffered_events SET payload = ? WHERE id = ?",
-                    (json.dumps(ev, sort_keys=True), r["id"]),
-                )
+                changed = False
+                if project_id:
+                    proj = payload.get("project")
+                    if not isinstance(proj, dict):
+                        proj = {}
+                    proj["id"] = project_id
+                    if project_name:
+                        proj["name"] = project_name
+                    proj["is_scratch"] = True
+                    payload["project"] = proj
+                    payload["project_id"] = project_id
+                    changed = True
+                if host_label and ev.get("event_type") == "prompt_submitted":
+                    payload["host_label"] = host_label
+                    changed = True
+                if changed:
+                    conn.execute(
+                        "UPDATE buffered_events SET payload = ? WHERE id = ?",
+                        (json.dumps(ev, sort_keys=True), r["id"]),
+                    )
     except Exception:
         pass
+
+
+# --------------------------------------------------------------------------------------
+# Multi-Machine / VPS Session Sync (`pq sync`)
+# --------------------------------------------------------------------------------------
+
+def _sync_state_path(home_dir: Optional[str | Path] = None) -> Path:
+    base = promptyq_home() if home_dir is None else Path(home_dir).expanduser() / ".promptyq"
+    return base / "sync_state.json"
+
+
+def _load_sync_state(home_dir: Optional[str | Path] = None) -> Dict[str, Any]:
+    path = _sync_state_path(home_dir)
+    if not path.is_file():
+        return {"sessions": {}}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("sessions"), dict):
+            return data
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {"sessions": {}}
+
+
+def _save_sync_state(state: Dict[str, Any], home_dir: Optional[str | Path] = None) -> Path:
+    path = _sync_state_path(home_dir)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Keep state file bounded to the 400 most recent session fingerprints
+    sess_map = state.get("sessions") if isinstance(state.get("sessions"), dict) else {}
+    if len(sess_map) > 400:
+        ordered = sorted(
+            sess_map.items(),
+            key=lambda kv: str((kv[1] or {}).get("synced_at") or ""),
+            reverse=True,
+        )
+        state = dict(state, sessions=dict(ordered[:400]))
+    payload_bytes = (json.dumps(state, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    tmp = path.parent / f".{path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+    fd = -1
+    try:
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            fd = -1
+            handle.write(payload_bytes)
+        os.replace(tmp, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def _session_sync_fingerprint(sess: Dict[str, Any]) -> str:
+    return f"{sess.get('updated_at') or ''}|{int(sess.get('prompt_count') or 0)}|{sess.get('project_id') or ''}"
+
+
+def sync_recent_sessions(
+    *,
+    agent: Optional[str] = None,
+    days: int = 14,
+    limit: int = 20,
+    project: Optional[str] = None,
+    force: bool = False,
+    flush: bool = True,
+    server_url: Optional[str] = None,
+    home_dir: Optional[str | Path] = None,
+    spool: Optional[SpoolDB] = None,
+    host_label: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Discover and upload new/changed local coding sessions (T3 Code + diffs, Claude, Codex, etc.).
+
+    Designed for headless VPS/remote sync into a shared PromptyQ server so remote sessions
+    appear automatically in the developer's Mac/desktop Side Panel.
+    """
+    cfg_override = (Path(home_dir).expanduser() / ".promptyq" / "config.json") if home_dir is not None else None
+    cfg = load_config(cfg_override) if cfg_override is not None else load_config()
+    eff_server = (server_url or resolve_server_url(cfg)).strip().rstrip("/")
+    token = resolve_token(cfg)
+    uid = resolve_user_id(cfg)
+    eff_host = sanitize_host_label(host_label if host_label is not None else cfg.get("host_label"))
+    db = spool or SpoolDB(promptyq_home() / "spool.sqlite3" if home_dir is None else Path(home_dir).expanduser() / ".promptyq" / "spool.sqlite3")
+
+    if flush and eff_server and not is_safe_endpoint(eff_server):
+        return {
+            "ok": False,
+            "error": f"refusing insecure remote HTTP URL '{eff_server}'",
+            "synced": 0,
+            "skipped": 0,
+        }
+
+    catalog = discover_sessions(
+        agent=agent or None,
+        days=max(1, min(365, int(days or 14))),
+        limit=max(1, min(200, int(limit or 20))),
+        home_dir=home_dir,
+    )
+    sessions = list(catalog.get("sessions") or [])
+    if project:
+        proj_q = str(project).strip().lower()
+        sessions = [
+            s for s in sessions
+            if str(s.get("project_id") or "").lower() == proj_q
+            or str(s.get("project_name") or "").lower() == proj_q
+        ]
+
+    sync_state = _load_sync_state(home_dir)
+    prev_map = sync_state.get("sessions") if isinstance(sync_state.get("sessions"), dict) else {}
+
+    pending_marks: Dict[str, Dict[str, Any]] = {}
+    synced_items: List[Dict[str, Any]] = []
+    errors: List[Dict[str, Any]] = []
+    skipped = 0
+    total_events = 0
+
+    # Iterate oldest-to-newest so local registry active_session_id lands on the newest synced session
+    for sess in reversed(sessions):
+        sid = str(sess.get("session_id") or "").strip()
+        if not sid:
+            continue
+        fp = _session_sync_fingerprint(sess)
+        prev = prev_map.get(sid) if isinstance(prev_map.get(sid), dict) else None
+        if (
+            not force
+            and prev
+            and prev.get("fingerprint") == fp
+            and prev.get("host_label", "") == eff_host
+            and prev.get("server_url", "") == eff_server
+            and prev.get("user_id", "") == uid
+        ):
+            skipped += 1
+            continue
+
+        res = evaluate_session_local(
+            agent=str(sess.get("agent") or ""),
+            session_id=sid,
+            flush=False,
+            server_url=eff_server,
+            home_dir=home_dir,
+            spool=db,
+            host_label=eff_host,
+        )
+        if res.get("ok"):
+            total_events += int(res.get("events_queued") or 0)
+            synced_items.append({
+                "session_id": res.get("session_id"),
+                "agent": res.get("agent"),
+                "project_id": res.get("project_id"),
+                "project_name": res.get("project_name"),
+                "title": res.get("title"),
+                "events_queued": int(res.get("events_queued") or 0),
+            })
+            pending_marks[sid] = {
+                "fingerprint": fp,
+                "host_label": eff_host,
+                "server_url": eff_server,
+                "user_id": uid,
+                "synced_at": _iso_now(),
+            }
+        else:
+            errors.append({"session_id": sid, "error": str(res.get("error") or "sync_failed")})
+
+    synced_items.reverse()
+
+    flush_res: Dict[str, Any] = {"sent": 0, "remaining": db.pending_event_count()}
+    refresh_res: Dict[str, Any] = {"ok": False}
+    flush_ok = True
+
+    if flush and eff_server and (total_events > 0 or db.pending_event_count() > 0):
+        try:
+            sent_count = flush_spool(
+                db,
+                endpoint=f"{eff_server}/events/batch",
+                token=token,
+                timeout=15.0,
+                max_batches=None,
+                max_seconds=45.0,
+            )
+            remaining = db.pending_event_count()
+            flush_res = {"sent": int(sent_count), "remaining": remaining}
+            if remaining > 0:
+                flush_ok = False
+        except Exception as exc:
+            flush_res = {"sent": 0, "remaining": db.pending_event_count(), "error": str(exc)}
+            flush_ok = False
+
+        if flush_ok and synced_items:
+            last = synced_items[0]
+            refresh_res = _post_mini_refresh(
+                eff_server,
+                token,
+                project_id=str(last.get("project_id") or ""),
+                session_id=str(last.get("session_id") or ""),
+            )
+
+    # Persist sync fingerprints ONLY when flush succeeded (or when --no-flush was explicitly requested)
+    if pending_marks and (not flush or flush_ok):
+        prev_map.update(pending_marks)
+        sync_state["sessions"] = prev_map
+        sync_state["last_sync_at"] = _iso_now()
+        _save_sync_state(sync_state, home_dir=home_dir)
+
+    return {
+        "ok": flush_ok and len(errors) == 0,
+        "server_url": eff_server,
+        "host_label": eff_host or None,
+        "scanned": len(sessions),
+        "synced": len(synced_items),
+        "skipped": skipped,
+        "events_queued": total_events,
+        "sessions": synced_items,
+        "errors": errors,
+        "flush": flush_res,
+        "refresh": {"ok": bool(refresh_res.get("ok")), "error": refresh_res.get("error")},
+    }

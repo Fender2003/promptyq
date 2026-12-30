@@ -594,3 +594,526 @@ def test_registry_preserves_evaluated_sessions_and_cursor_hook_mapping(tmp_path:
     assert _canonical_event_type("cursor", "beforeToolUse") == "tool_started"
     assert _canonical_event_type("cursor", "stop") == "response_received"
     assert _canonical_event_type("cursor", "sessionEnd") == "session_ended"
+
+
+def _make_t3_db_with_diffs_and_checkpoints(db_path: Path, ws_root: str) -> None:
+    from datetime import datetime, timezone
+
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE projection_projects (
+                project_id TEXT PRIMARY KEY,
+                title TEXT,
+                workspace_root TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_threads (
+                thread_id TEXT PRIMARY KEY,
+                project_id TEXT,
+                title TEXT,
+                default_provider TEXT,
+                created_at TEXT,
+                updated_at TEXT,
+                deleted_at TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_messages (
+                message_id TEXT PRIMARY KEY,
+                thread_id TEXT,
+                run_id TEXT,
+                role TEXT,
+                created_at TEXT,
+                payload_json TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_turn_items (
+                turn_item_id TEXT PRIMARY KEY,
+                thread_id TEXT,
+                run_id TEXT,
+                ordinal INTEGER,
+                type TEXT,
+                status TEXT,
+                updated_at TEXT,
+                payload_json TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_checkpoints (
+                checkpoint_id TEXT PRIMARY KEY,
+                thread_id TEXT,
+                run_id TEXT,
+                status TEXT,
+                captured_at TEXT,
+                payload_json TEXT
+            );
+            """
+        )
+        now = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            "INSERT INTO projection_projects VALUES (?, ?, ?)",
+            ("proj-vps", "vps-api", ws_root),
+        )
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?, NULL)",
+            ("thr-vps-1", "proj-vps", "Harden auth middleware", "antigravity", now, now),
+        )
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, ?, ?, ?)",
+            ("m-1", "thr-vps-1", "run-1", "user", now, json.dumps({"text": "Fix JWT validation in app/auth.py and add tests."})),
+        )
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, ?, ?, ?)",
+            ("m-2", "thr-vps-1", "run-1", "assistant", now, json.dumps({"text": "Updated app/auth.py and verified tests."})),
+        )
+        raw_diff = (
+            f"--- {ws_root}/app/auth.py\n"
+            f"+++ {ws_root}/app/auth.py\n"
+            "@@ -10,3 +10,5 @@\n"
+            " def verify(tok):\n"
+            "-    return True\n"
+            "+    api_key = 'sk-proj-1234567890abcdefghijklmnop'\n"
+            "+    return bool(tok and api_key)\n"
+        )
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "item-fc-1",
+                "thr-vps-1",
+                "run-1",
+                1,
+                "file_change",
+                "completed",
+                now,
+                json.dumps({"fileName": f"{ws_root}/app/auth.py", "diffStr": raw_diff}),
+            ),
+        )
+        # Failed edit whose diffStr is an error string (must be skipped cleanly)
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "item-fc-fail",
+                "thr-vps-1",
+                "run-1",
+                2,
+                "file_change",
+                "failed",
+                now,
+                json.dumps({"fileName": f"{ws_root}/app/broken.py", "diffStr": "no edits were applied; target not found"}),
+            ),
+        )
+        # Checkpoint capturing a shell-edited file not in file_change items
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_checkpoints VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                "cp-1",
+                "thr-vps-1",
+                "run-1",
+                "completed",
+                now,
+                json.dumps({
+                    "files": [
+                        {"path": "app/auth.py", "kind": "modified", "additions": 2, "deletions": 1},
+                        {"path": "scripts/deploy.sh", "kind": "modified", "additions": 4, "deletions": 1},
+                    ]
+                }),
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_t3code_extracts_diff_snapshot_and_checkpoints_with_redaction(tmp_path: Path) -> None:
+    from promptyq_client.pq_sessions import extract_t3code_session_events
+
+    fake_home = tmp_path / "vps_home"
+    ws_root = str(fake_home / "vps-api")
+    db_path = fake_home / ".t3" / "userdata" / "statev2.sqlite"
+    _make_t3_db_with_diffs_and_checkpoints(db_path, ws_root)
+
+    events, meta = extract_t3code_session_events(
+        db_path,
+        "t3:thr-vps-1",
+        user_id="anon_test",
+        home_dir=fake_home,
+        host_label="vps-eu",
+    )
+    assert meta["host_label"] == "vps-eu"
+
+    prompts = [e for e in events if e["event_type"] == "prompt_submitted"]
+    assert len(prompts) == 1
+    assert prompts[0]["payload"]["host_label"] == "vps-eu"
+
+    # Failed file_change must be skipped
+    edited = [e for e in events if e["event_type"] == "file_edited"]
+    assert len(edited) == 1
+    assert edited[0]["payload"]["file_path"] == "app/auth.py"
+    assert edited[0]["payload"]["added"] == 2
+    assert edited[0]["payload"]["removed"] == 1
+
+    snaps = [e for e in events if e["event_type"] == "diff_snapshot"]
+    assert len(snaps) == 1
+    snap_payload = snaps[0]["payload"]
+    assert snap_payload["host_label"] == "vps-eu"
+    assert "diff --git a/app/auth.py b/app/auth.py" in snap_payload["patch"]
+    assert str(fake_home) not in snap_payload["patch"]  # repo-relative only
+    assert "sk-proj-1234567890abcdefghijklmnop" not in snap_payload["patch"]  # secret redacted
+
+    files_by_path = {f["path"]: f for f in snap_payload["files"]}
+    assert set(files_by_path.keys()) == {"app/auth.py", "scripts/deploy.sh"}
+    assert files_by_path["app/auth.py"]["added"] == 2
+    assert files_by_path["app/auth.py"]["removed"] == 1
+    assert files_by_path["scripts/deploy.sh"]["added"] == 4
+    assert files_by_path["scripts/deploy.sh"]["removed"] == 1
+
+
+def test_pq_link_export_import_and_security_guards(tmp_path: Path, monkeypatch, capsys) -> None:
+    import io
+    import os
+    import sys
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from promptyq_client import cli
+    from promptyq_client.pq_hooks import load_config, save_config
+
+    mac_home = tmp_path / "mac_home"
+    vps_home = tmp_path / "vps_home"
+    mac_home.mkdir()
+    vps_home.mkdir()
+
+    # Stub loopback server verifying Bearer token on /me
+    class _AuthStub(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            return
+
+        def do_GET(self):
+            auth = self.headers.get("Authorization") or ""
+            if self.path == "/me" and auth == "Bearer pq_tok_shared_12345":
+                body = json.dumps({"user": {"id": "anon_shared001"}}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                self.send_response(401)
+                self.end_headers()
+
+    srv = HTTPServer(("127.0.0.1", 0), _AuthStub)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        save_config(
+            {
+                "server_url": base_url,
+                "token": "pq_tok_shared_12345",
+                "api_token": "pq_tok_shared_12345",
+                "device_id": "dev-shared-001",
+                "user_id": "anon_shared001",
+            },
+            path=mac_home / ".promptyq" / "config.json",
+        )
+
+        # 1. Export link bundle from Mac
+        rc_exp = cli.main(["link", "--export", "--home-dir", str(mac_home)])
+        assert rc_exp == 0
+        exported = capsys.readouterr().out.strip()
+        bundle = json.loads(exported)
+        assert bundle["token"] == "pq_tok_shared_12345"
+        assert bundle["device_id"] == "dev-shared-001"
+
+        # 2. Import link bundle on VPS via stdin + verify via /me + set host_label
+        monkeypatch.setattr(sys, "stdin", io.StringIO(exported))
+        rc_imp = cli.main(["link", "--from-stdin", "--label", "vps-1", "--home-dir", str(vps_home), "--json"])
+        assert rc_imp == 0
+        imp_res = json.loads(capsys.readouterr().out)
+        assert imp_res["ok"] is True
+        assert imp_res["verified"] is True
+        assert imp_res["user_id"] == "anon_shared001"
+        assert imp_res["host_label"] == "vps-1"
+        assert "pq_tok_shared_12345" not in json.dumps(imp_res)
+
+        vps_cfg_path = vps_home / ".promptyq" / "config.json"
+        vps_cfg = load_config(vps_cfg_path)
+        assert vps_cfg["api_token"] == "pq_tok_shared_12345"
+        assert vps_cfg["device_id"] == "dev-shared-001"
+        assert vps_cfg["host_label"] == "vps-1"
+        if os.name != "nt":
+            assert (vps_cfg_path.stat().st_mode & 0o777) == 0o600
+
+        # 3. Reject invalid token (401) without clobbering existing config
+        bad_bundle = json.dumps({"server_url": base_url, "token": "wrong_tok"})
+        monkeypatch.setattr(sys, "stdin", io.StringIO(bad_bundle))
+        rc_bad = cli.main(["link", "--from-stdin", "--home-dir", str(vps_home)])
+        assert rc_bad == 1
+        capsys.readouterr()
+        assert load_config(vps_cfg_path)["api_token"] == "pq_tok_shared_12345"
+
+        # 4. Refuse insecure remote HTTP URL
+        bad_http = json.dumps({"server_url": "http://remote.example.com", "token": "pq_tok_shared_12345"})
+        monkeypatch.setattr(sys, "stdin", io.StringIO(bad_http))
+        rc_http = cli.main(["link", "--from-stdin", "--offline", "--home-dir", str(vps_home)])
+        assert rc_http == 2
+        capsys.readouterr()
+
+        # 5. Reject invalid host_label characters
+        rc_lbl = cli.main(["link", "--label", "bad label/!", "--home-dir", str(vps_home)])
+        assert rc_lbl == 2
+        capsys.readouterr()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_pq_sync_uploads_t3code_diffs_skips_unchanged_and_retries_on_failure(tmp_path: Path, capsys) -> None:
+    import os
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from promptyq_client import cli
+    from promptyq_client.pq_hooks import save_config
+
+    vps_home = tmp_path / "vps_sync_home"
+    ws_root = str(vps_home / "vps-api")
+    db_path = vps_home / ".t3" / "userdata" / "statev2.sqlite"
+    _make_t3_db_with_diffs_and_checkpoints(db_path, ws_root)
+
+    received_batches: list = []
+    refreshes: list = []
+    fail_mode = {"fail": True}
+
+    class _IngestStub(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            return
+
+        def do_POST(self):
+            ln = int(self.headers.get("Content-Length") or "0")
+            raw = self.rfile.read(ln) if ln > 0 else b"{}"
+            payload = json.loads(raw.decode("utf-8"))
+            if fail_mode["fail"]:
+                self.send_response(500)
+                self.end_headers()
+                return
+            if self.path == "/events/batch":
+                received_batches.append(payload)
+            elif self.path == "/api/v3/me/mini/refresh":
+                refreshes.append(payload)
+            body = json.dumps({"ok": True}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = HTTPServer(("127.0.0.1", 0), _IngestStub)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        base_url = f"http://127.0.0.1:{port}"
+        save_config(
+            {
+                "server_url": base_url,
+                "token": "pq_tok_vps_999",
+                "api_token": "pq_tok_vps_999",
+                "user_id": "anon_vps001",
+                "host_label": "vps-eu",
+            },
+            path=vps_home / ".promptyq" / "config.json",
+        )
+
+        # 1. Server fails -> sync returns non-zero and does NOT save fingerprint (retries next time)
+        rc_fail = cli.main(["sync", "--agent", "t3code", "--home-dir", str(vps_home), "--json"])
+        assert rc_fail == 1
+        fail_res = json.loads(capsys.readouterr().out)
+        assert fail_res["ok"] is False
+        assert not (vps_home / ".promptyq" / "sync_state.json").exists()
+
+        # 2. Server recovers -> sync uploads prompts + diff_snapshot with host_label and saves 0600 sync_state.json
+        fail_mode["fail"] = False
+        rc_ok = cli.main(["sync", "--agent", "t3code", "--home-dir", str(vps_home), "--json"])
+        assert rc_ok == 0
+        ok_res = json.loads(capsys.readouterr().out)
+        assert ok_res["ok"] is True
+        assert ok_res["synced"] == 1
+        assert ok_res["skipped"] == 0
+        assert ok_res["host_label"] == "vps-eu"
+        assert len(refreshes) == 1
+
+        all_events = [ev for b in received_batches for ev in (b if isinstance(b, list) else (b.get("events") or []))]
+        ev_types = {e["event_type"] for e in all_events}
+        assert "prompt_submitted" in ev_types
+        assert "diff_snapshot" in ev_types
+        diff_ev = next(e for e in all_events if e["event_type"] == "diff_snapshot")
+        assert "diff --git a/app/auth.py b/app/auth.py" in diff_ev["payload"]["patch"]
+        assert diff_ev["payload"]["host_label"] == "vps-eu"
+
+        sync_state_file = vps_home / ".promptyq" / "sync_state.json"
+        assert sync_state_file.is_file()
+        if os.name != "nt":
+            assert (sync_state_file.stat().st_mode & 0o777) == 0o600
+
+        # 3. Second sync skips unchanged session cleanly
+        rc_skip = cli.main(["sync", "--agent", "t3code", "--home-dir", str(vps_home), "--json"])
+        assert rc_skip == 0
+        skip_res = json.loads(capsys.readouterr().out)
+        assert skip_res["synced"] == 0
+        assert skip_res["skipped"] == 1
+
+        # 4. --force re-syncs cleanly
+        rc_force = cli.main(["sync", "--agent", "t3code", "--force", "--home-dir", str(vps_home), "--json"])
+        assert rc_force == 0
+        force_res = json.loads(capsys.readouterr().out)
+        assert force_res["synced"] == 1
+
+        # 5. Insecure remote HTTP URL in config fails fast (exit 2)
+        save_config(
+            {"server_url": "http://remote.example.com", "token": "pq_tok_vps_999"},
+            path=vps_home / ".promptyq" / "config.json",
+        )
+        rc_bad_http = cli.main(["sync", "--agent", "t3code", "--home-dir", str(vps_home)])
+        assert rc_bad_http == 2
+        capsys.readouterr()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_t3code_diff_edge_cases_security_and_link_auto_provision(tmp_path: Path, monkeypatch, capsys) -> None:
+    import io
+    import sys
+    from promptyq_client import cli
+    from promptyq_client.pq_hooks import load_config, save_config
+    from promptyq_client.pq_sessions import (
+        _normalize_t3code_diff_blocks,
+        _relativize_diff_path,
+        extract_t3code_session_events,
+    )
+
+    # 1. Path relativization: preserves real `a/` and `b/` directories, strips OS home prefixes, rejects traversal
+    assert _relativize_diff_path("/repo/a/foo.py", ws_root="/repo") == "a/foo.py"
+    assert _relativize_diff_path("/Users/alice/work/proj/app.py", ws_root="") == "work/proj/app.py"
+    assert _relativize_diff_path("/repo/../../etc/passwd", ws_root="/repo") == ""
+    assert _relativize_diff_path("../../.ssh/id_rsa", ws_root="/repo") == ""
+    hdr_only_b = _normalize_t3code_diff_blocks("", "diff --git a/b/file.py b/b/file.py\nnew file mode 100644\n")
+    assert len(hdr_only_b) == 1 and hdr_only_b[0]["path"] == "b/file.py"
+
+    # 2. Multi-file diff + added/deleted/renamed + hunk lines starting with `-- ` / `++ `
+    multi_diff = (
+        "--- /dev/null\n"
+        "+++ /Users/alice/repo/a/new.sql\t2026-12-30 12:00:00\n"
+        "@@ -0,0 +1,3 @@\n"
+        "+-- SQL header comment\n"
+        "+++ counter\n"
+        "+SELECT 1;\n"
+        "--- /Users/alice/repo/old.py\n"
+        "+++ /dev/null\n"
+        "@@ -1,2 +0,0 @@\n"
+        "--- old divider\n"
+        "-x = 1\n"
+    )
+    blocks = _normalize_t3code_diff_blocks("", multi_diff, ws_root="/Users/alice/repo")
+    assert len(blocks) == 2
+    assert blocks[0]["path"] == "a/new.sql"
+    assert blocks[0]["status"] == "added"
+    assert blocks[0]["added"] == 3 and blocks[0]["removed"] == 0
+    assert blocks[1]["path"] == "old.py"
+    assert blocks[1]["status"] == "deleted"
+    assert blocks[1]["removed"] == 2 and blocks[1]["added"] == 0
+    assert "/Users/alice" not in blocks[0]["patch"]
+    assert "/Users/alice" not in blocks[1]["patch"]
+
+    # 3. Binary checkpoint `"-"` counts do not crash and mid-turn edits change diff_snapshot event ID
+    fake_home = tmp_path / "edge_home"
+    ws_root = str(fake_home / "vps-api")
+    db_path = fake_home / ".t3" / "userdata" / "statev2.sqlite"
+    _make_t3_db_with_diffs_and_checkpoints(db_path, ws_root)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_checkpoints VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                "cp-bin",
+                "thr-vps-1",
+                "run-1",
+                "completed",
+                "2026-12-30T13:00:00Z",
+                json.dumps({"files": [{"path": "assets/logo.png", "kind": "added", "additions": "-", "deletions": "-"}]}),
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    evs1, _ = extract_t3code_session_events(db_path, "t3:thr-vps-1", user_id="u1", home_dir=fake_home)
+    snap1 = next(e for e in evs1 if e["event_type"] == "diff_snapshot")
+    assert any(f["path"] == "assets/logo.png" and f["added"] == 0 for f in snap1["payload"]["files"])
+
+    # Add a 2nd file_change in the SAME turn -> must produce a distinct diff_snapshot event ID
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "item-fc-2",
+                "thr-vps-1",
+                "run-1",
+                3,
+                "file_change",
+                "completed",
+                "2026-12-30T13:01:00Z",
+                json.dumps({
+                    "fileName": f"{ws_root}/app/routes.py",
+                    "diffStr": f"--- {ws_root}/app/routes.py\n+++ {ws_root}/app/routes.py\n@@ -1,1 +1,2 @@\n x = 1\n+y = 2\n",
+                }),
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    evs2, _ = extract_t3code_session_events(db_path, "t3:thr-vps-1", user_id="u1", home_dir=fake_home)
+    snap2 = next(e for e in evs2 if e["event_type"] == "diff_snapshot")
+    assert snap2["id"] != snap1["id"]
+
+    # 4. `pq link --export` with no pre-existing token calls ensure_anonymous_auth (not undefined NameError)
+    fresh_home = tmp_path / "fresh_mac"
+    fresh_home.mkdir()
+    save_config({"server_url": "https://v3.example.test"}, path=fresh_home / ".promptyq" / "config.json")
+
+    def _fake_anon(srv_url, cfg, **kwargs):
+        cfg["token"] = "pq_auto_tok_777"
+        cfg["api_token"] = "pq_auto_tok_777"
+        cfg["device_id"] = "dev-auto-777"
+        cfg["user_id"] = "anon_auto777"
+        return {"status": "provisioned", "authenticated": True}
+
+    monkeypatch.setattr(cli, "ensure_anonymous_auth", _fake_anon)
+    rc_auto = cli.main(["link", "--export", "--home-dir", str(fresh_home)])
+    assert rc_auto == 0
+    auto_bundle = json.loads(capsys.readouterr().out.strip())
+    assert auto_bundle["token"] == "pq_auto_tok_777"
+    assert auto_bundle["device_id"] == "dev-auto-777"
+
+    # 5. Reject control characters / newlines in stdin token and clear stale device_id/label on bare relink
+    monkeypatch.setattr(sys, "stdin", io.StringIO("bad\ntoken"))
+    assert cli.main(["link", "--from-stdin", "--offline", "--home-dir", str(fresh_home)]) == 2
+    capsys.readouterr()
+
+    save_config(
+        {
+            "server_url": "https://v3.example.test",
+            "token": "old_tok",
+            "api_token": "old_tok",
+            "device_id": "old-dev",
+            "user_id": "old-user",
+            "host_label": "old-lbl",
+        },
+        path=fresh_home / ".promptyq" / "config.json",
+    )
+    monkeypatch.setattr(sys, "stdin", io.StringIO("new_bare_tok_888"))
+    assert cli.main(["link", "--from-stdin", "--offline", "--clear-label", "--home-dir", str(fresh_home)]) == 0
+    capsys.readouterr()
+    relinked = load_config(fresh_home / ".promptyq" / "config.json")
+    assert relinked["api_token"] == "new_bare_tok_888"
+    assert "device_id" not in relinked
+    assert "user_id" not in relinked
+    assert "host_label" not in relinked

@@ -67,7 +67,13 @@ from .pq_projects import (
     resolve_project_fast,
 )
 from .pq_run import SpoolDB, main as pq_run_main, promptyq_home
-from .pq_sessions import detect_agents, discover_sessions, evaluate_session_local
+from .pq_sessions import (
+    detect_agents,
+    discover_sessions,
+    evaluate_session_local,
+    sanitize_host_label,
+    sync_recent_sessions,
+)
 from .pq_tailer import TailerOffsetDB, default_offsets_db_path, tail_once, tail_watch
 
 
@@ -2973,6 +2979,13 @@ def _cmd_sessions(args: argparse.Namespace, st: _Style) -> int:
 
 def _cmd_evaluate_session(args: argparse.Namespace, st: _Style) -> int:
     home_dir = Path(args.home_dir).expanduser().resolve() if args.home_dir else None
+    raw_label = getattr(args, "label", None)
+    clean_label: Optional[str] = None
+    if raw_label is not None:
+        clean_label = sanitize_host_label(raw_label)
+        if raw_label.strip() and not clean_label:
+            print(st.red("error: --label must be 1-32 characters of [a-zA-Z0-9._-]"), file=sys.stderr)
+            return 2
     res = evaluate_session_local(
         agent=str(args.agent or ""),
         session_id=str(args.session_id or ""),
@@ -2981,6 +2994,7 @@ def _cmd_evaluate_session(args: argparse.Namespace, st: _Style) -> int:
         flush=not bool(args.no_flush),
         server_url=args.server,
         home_dir=home_dir,
+        host_label=clean_label,
     )
     if args.json:
         print(json.dumps(res, indent=2, sort_keys=True))
@@ -2994,6 +3008,278 @@ def _cmd_evaluate_session(args: argparse.Namespace, st: _Style) -> int:
         f"  Project : {res['project_name']} ({res['project_id']})\n"
         f"  Session : {res['session_id']} ({res['prompts_count']} prompts, {sent} events uploaded)"
     )
+    return 0
+
+
+def _cmd_link(args: argparse.Namespace, st: _Style) -> int:
+    home_dir = Path(args.home_dir).expanduser().resolve() if getattr(args, "home_dir", None) else None
+    cfg_file = _config_path_for_home(home_dir)
+    cfg = load_config(cfg_file) if cfg_file is not None else load_config()
+    server_url = (args.server or "").strip().rstrip("/") if args.server else resolve_server_url(cfg)
+    if not is_safe_endpoint(server_url):
+        print(
+            st.red(f"error: refusing insecure remote HTTP URL '{server_url}'. Use https:// or http://127.0.0.1."),
+            file=sys.stderr,
+        )
+        return 2
+
+    if getattr(args, "export", False):
+        if not resolve_token(cfg):
+            ensure_anonymous_auth(
+                server_url,
+                cfg,
+                install_method="cli",
+                config_file=cfg_file,
+                verify_existing=False,
+            )
+        tok = resolve_token(cfg)
+        if not tok:
+            print(
+                st.red("error: no PromptyQ bearer token found to export. Run `pq init` or `pq login` first."),
+                file=sys.stderr,
+            )
+            return 1
+        bundle: Dict[str, Any] = {
+            "server_url": server_url,
+            "token": tok,
+        }
+        if cfg.get("device_id"):
+            bundle["device_id"] = str(cfg["device_id"])
+        if cfg.get("user_id"):
+            bundle["user_id"] = str(cfg["user_id"])
+        print(json.dumps(bundle, separators=(",", ":"), sort_keys=True))
+        return 0
+
+    raw_label = getattr(args, "label", None)
+    clean_label: Optional[str] = None
+    if raw_label is not None:
+        clean_label = sanitize_host_label(raw_label)
+        if raw_label.strip() and not clean_label:
+            print(st.red("error: --label must be 1-32 characters of [a-zA-Z0-9._-]"), file=sys.stderr)
+            return 2
+
+    if getattr(args, "from_stdin", False) or getattr(args, "token_stdin", False):
+        raw_in = sys.stdin.read().strip()
+        if not raw_in:
+            print(st.red("error: empty stdin. Pipe `pq link --export` or a bearer token into stdin."), file=sys.stderr)
+            return 2
+        in_token = ""
+        in_server = server_url
+        in_device_id = ""
+        in_user_id = ""
+        if raw_in.startswith("{"):
+            try:
+                parsed = json.loads(raw_in)
+            except json.JSONDecodeError:
+                print(st.red("error: invalid JSON bundle on stdin."), file=sys.stderr)
+                return 2
+            if not isinstance(parsed, dict):
+                print(st.red("error: stdin JSON bundle must be an object."), file=sys.stderr)
+                return 2
+            raw_tok_val = parsed.get("token") if "token" in parsed else parsed.get("api_token")
+            if not isinstance(raw_tok_val, str):
+                print(st.red("error: stdin bundle token must be a string."), file=sys.stderr)
+                return 2
+            in_token = raw_tok_val.strip()
+            if not args.server and isinstance(parsed.get("server_url"), str) and parsed.get("server_url").strip():
+                in_server = parsed["server_url"].strip().rstrip("/")
+            if isinstance(parsed.get("device_id"), str):
+                in_device_id = parsed["device_id"].strip()
+            if isinstance(parsed.get("user_id"), str):
+                in_user_id = parsed["user_id"].strip()
+        else:
+            in_token = raw_in
+
+        if not in_token:
+            print(st.red("error: stdin bundle did not contain a bearer token."), file=sys.stderr)
+            return 2
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in in_token):
+            print(st.red("error: bearer token contains invalid control characters or newlines."), file=sys.stderr)
+            return 2
+        if not is_safe_endpoint(in_server):
+            print(
+                st.red(f"error: refusing insecure remote HTTP URL '{in_server}'. Use https:// or http://127.0.0.1."),
+                file=sys.stderr,
+            )
+            return 2
+
+        verified = False
+        if not getattr(args, "offline", False):
+            v_status, v_data, v_err = _http_get_json(f"{in_server}/me", timeout=8.0, token=in_token)
+            if v_err is not None or not (200 <= v_status < 300):
+                reason = v_err or f"HTTP {v_status}"
+                print(
+                    st.red(f"error: could not verify token against {in_server}/me ({reason}). Pass --offline to skip verification."),
+                    file=sys.stderr,
+                )
+                return 1
+            verified = True
+            if isinstance(v_data, dict):
+                uobj = v_data.get("user") if isinstance(v_data.get("user"), dict) else v_data
+                if isinstance(uobj, dict) and uobj.get("id"):
+                    in_user_id = str(uobj["id"])
+
+        cfg["server_url"] = in_server
+        cfg["token"] = in_token
+        cfg["api_token"] = in_token
+        if in_device_id:
+            cfg["device_id"] = in_device_id
+        else:
+            cfg.pop("device_id", None)
+        if in_user_id:
+            cfg["user_id"] = in_user_id
+        else:
+            cfg.pop("user_id", None)
+        if getattr(args, "clear_label", False):
+            cfg.pop("host_label", None)
+        elif clean_label:
+            cfg["host_label"] = clean_label
+        saved_path = save_config(cfg, path=cfg_file)
+        try:
+            TailerOffsetDB(default_offsets_db_path(home_dir) if home_dir else None).sync_server_url(in_server)
+        except Exception:
+            pass
+
+        payload = {
+            "ok": True,
+            "action": "linked",
+            "server_url": in_server,
+            "user_id": cfg.get("user_id"),
+            "host_label": cfg.get("host_label"),
+            "token_preview": _mask_token(in_token),
+            "verified": verified,
+            "config_path": str(saved_path),
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2, sort_keys=True))
+            return 0
+        lbl_str = f" as [{cfg['host_label']}]" if cfg.get("host_label") else ""
+        print(f"{st.green('✓')} Linked this machine{lbl_str} to {st.cyan(in_server)} ({_mask_token(in_token)})")
+        if cfg.get("user_id"):
+            print(f"  Identity : {cfg['user_id']}")
+        print(f"  Next step: {st.bold('pq sync')} (or {st.bold('pq sync --watch')})")
+        return 0
+
+    if getattr(args, "clear_label", False) or clean_label is not None:
+        if getattr(args, "clear_label", False) or not clean_label:
+            cfg.pop("host_label", None)
+        else:
+            cfg["host_label"] = clean_label
+        saved_path = save_config(cfg, path=cfg_file)
+        payload = {
+            "ok": True,
+            "action": "label_updated",
+            "host_label": cfg.get("host_label"),
+            "config_path": str(saved_path),
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2, sort_keys=True))
+            return 0
+        if cfg.get("host_label"):
+            print(f"{st.green('✓')} Set host label to {st.bold(cfg['host_label'])}")
+        else:
+            print(f"{st.green('✓')} Cleared host label")
+        return 0
+
+    tok = resolve_token(cfg)
+    payload = {
+        "ok": True,
+        "action": "status",
+        "server_url": server_url,
+        "authenticated": bool(tok),
+        "token_preview": _mask_token(tok) if tok else None,
+        "user_id": cfg.get("user_id"),
+        "host_label": cfg.get("host_label"),
+        "pair_command": "pq link --export | ssh <vps> '~/.local/bin/pq link --from-stdin --label vps'",
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0
+    print(f"{st.bold('PromptyQ Multi-Machine Link')}")
+    print(f"  Server     : {st.cyan(server_url)}")
+    print(f"  Token      : {_mask_token(tok) if tok else st.dim('(not provisioned)')}")
+    if cfg.get("user_id"):
+        print(f"  Identity   : {cfg['user_id']}")
+    if cfg.get("host_label"):
+        print(f"  Host label : {cfg['host_label']}")
+    print("  Link a VPS : pq link --export | ssh <vps> '~/.local/bin/pq link --from-stdin --label vps'")
+    return 0
+
+
+def _cmd_sync(args: argparse.Namespace, st: _Style) -> int:
+    home_dir = Path(args.home_dir).expanduser().resolve() if getattr(args, "home_dir", None) else None
+    raw_label = getattr(args, "label", None)
+    clean_label: Optional[str] = None
+    if raw_label is not None:
+        clean_label = sanitize_host_label(raw_label)
+        if raw_label.strip() and not clean_label:
+            print(st.red("error: --label must be 1-32 characters of [a-zA-Z0-9._-]"), file=sys.stderr)
+            return 2
+    cfg_file = _config_path_for_home(home_dir)
+    cfg = load_config(cfg_file) if cfg_file is not None else load_config()
+    server_url = (args.server or "").strip().rstrip("/") if getattr(args, "server", None) else None
+    eff_server = server_url or resolve_server_url(cfg)
+    if not getattr(args, "no_flush", False) and eff_server and not is_safe_endpoint(eff_server):
+        print(
+            st.red(f"error: refusing insecure remote HTTP URL '{eff_server}'. Use https:// or http://127.0.0.1."),
+            file=sys.stderr,
+        )
+        return 2
+
+    def _run_once() -> Dict[str, Any]:
+        return sync_recent_sessions(
+            agent=getattr(args, "agent", None) or None,
+            days=int(getattr(args, "days", 14) or 14),
+            limit=int(getattr(args, "limit", 20) or 20),
+            project=getattr(args, "project", None) or None,
+            force=bool(getattr(args, "force", False)),
+            flush=not bool(getattr(args, "no_flush", False)),
+            server_url=server_url,
+            home_dir=home_dir,
+            host_label=clean_label,
+        )
+
+    if getattr(args, "watch", False):
+        interval = max(5.0, float(getattr(args, "interval", 30.0) or 30.0))
+        if not args.json:
+            print(f"{st.cyan('→')} Watching local sessions every {int(interval)}s (Ctrl-C to stop)…")
+        try:
+            while True:
+                res = _run_once()
+                if args.json:
+                    print(json.dumps(res, sort_keys=True), flush=True)
+                elif res.get("synced", 0) > 0 or not res.get("ok"):
+                    sent = int((res.get("flush") or {}).get("sent") or 0)
+                    tag = f" [{res['host_label']}]" if res.get("host_label") else ""
+                    if res.get("ok"):
+                        print(
+                            f"{st.green('✓')} Synced{tag} {res['synced']} session(s) "
+                            f"({sent} events uploaded, {res['skipped']} unchanged)",
+                            flush=True,
+                        )
+                    else:
+                        err_msg = (res.get("flush") or {}).get("error") or res.get("error") or "sync incomplete"
+                        print(st.yellow(f"! Sync warning: {err_msg}"), file=sys.stderr, flush=True)
+                time.sleep(interval)
+        except KeyboardInterrupt:
+            return 0
+
+    res = _run_once()
+    if args.json:
+        print(json.dumps(res, indent=2, sort_keys=True))
+        return 0 if res.get("ok") else 1
+    if not res.get("ok"):
+        err_msg = (res.get("flush") or {}).get("error") or res.get("error") or "sync failed"
+        print(st.red(f"error: {err_msg}"), file=sys.stderr)
+        return 1
+    sent = int((res.get("flush") or {}).get("sent") or 0)
+    tag = f" [{res['host_label']}]" if res.get("host_label") else ""
+    print(
+        f"{st.green('✓')} Synced{tag} {res['synced']} session(s) "
+        f"({res['skipped']} unchanged, {sent} events uploaded) → {st.cyan(res.get('server_url') or 'local')}"
+    )
+    for item in (res.get("sessions") or [])[:10]:
+        print(f"  · [{item['agent']}] {item['project_name']} — {item['title']} ({item['events_queued']} events)")
     return 0
 
 
@@ -3673,10 +3959,47 @@ def build_parser() -> argparse.ArgumentParser:
     p_es.add_argument("--session-id", required=True, help="Session ID to ingest and evaluate.")
     p_es.add_argument("--source", default=None, help="Optional explicit local transcript/database path.")
     p_es.add_argument("--server", default=None, help="Override server URL.")
+    p_es.add_argument("--label", default=None, help="Optional machine/environment label (e.g. 'vps').")
     p_es.add_argument("--no-flush", action="store_true", help="Queue events locally without uploading immediately.")
     p_es.add_argument("--home-dir", default=None, help="Override home directory.")
     p_es.add_argument("--json", action="store_true", help="Emit JSON output.")
     p_es.set_defaults(handler=_cmd_evaluate_session)
+
+    # pq link
+    p_link = sub.add_parser(
+        "link",
+        help="Link a VPS or second machine to your PromptyQ Side Panel identity over HTTPS.",
+    )
+    link_grp = p_link.add_mutually_exclusive_group()
+    link_grp.add_argument("--export", action="store_true", help="Print a JSON link bundle to stdout for piping over SSH.")
+    link_grp.add_argument("--from-stdin", action="store_true", help="Read a link bundle (or bearer token) from stdin.")
+    link_grp.add_argument("--token-stdin", action="store_true", help="Alias for --from-stdin.")
+    p_link.add_argument("--server", default=None, help="Override server URL (HTTPS or localhost only).")
+    p_link.add_argument("--label", default=None, help="Short machine label shown in Side Panel (e.g. 'vps').")
+    p_link.add_argument("--clear-label", action="store_true", help="Remove the saved host label.")
+    p_link.add_argument("--offline", action="store_true", help="Skip /me token verification when linking.")
+    p_link.add_argument("--home-dir", default=None, help="Override home directory.")
+    p_link.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_link.set_defaults(handler=_cmd_link)
+
+    # pq sync
+    p_sync = sub.add_parser(
+        "sync",
+        help="Sync recent local coding sessions (T3 Code + diffs, Claude, Codex, etc.) to your PromptyQ server.",
+    )
+    p_sync.add_argument("--agent", default=None, help="Filter by agent (t3code|claude|codex|cursor|antigravity|gemini|grok).")
+    p_sync.add_argument("--days", type=int, default=14, help="Lookback window in days (default: 14).")
+    p_sync.add_argument("--limit", type=int, default=20, help="Maximum recent sessions to check (default: 20).")
+    p_sync.add_argument("--project", default=None, help="Filter by project ID or project name.")
+    p_sync.add_argument("--label", default=None, help="Optional host label override (e.g. 'vps').")
+    p_sync.add_argument("--server", default=None, help="Override server URL.")
+    p_sync.add_argument("--force", action="store_true", help="Re-upload sessions even if unchanged since last sync.")
+    p_sync.add_argument("--no-flush", action="store_true", help="Queue locally without uploading immediately.")
+    p_sync.add_argument("--watch", action="store_true", help="Continuously poll and sync new/updated sessions.")
+    p_sync.add_argument("--interval", type=float, default=30.0, help="Polling interval in seconds for --watch (default: 30).")
+    p_sync.add_argument("--home-dir", default=None, help="Override home directory.")
+    p_sync.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_sync.set_defaults(handler=_cmd_sync)
 
     # pq mini
     p_mini = sub.add_parser("mini", help="Launch PromptyQ Side Panel (macOS app or cross-platform Windows/Linux bridge).")
