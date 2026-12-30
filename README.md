@@ -74,7 +74,7 @@ Or download and run with options:
 
 ## Agent → Session Selector & Multi-Agent Support (macOS & Windows)
 
-Instead of manually picking repository folders first, the **Side Panel** (macOS `PromptyQ.app`, Windows/Linux `pq mini`, and VS Code / Cursor / Antigravity IDE sidebar) automatically detects your installed coding agents and lets you click any recent session to evaluate it immediately — including **folderless / scratch chats** (grouped cleanly under `General / Scratch`):
+Instead of manually picking repository folders first, the **Side Panel** (macOS `PromptyQ.app`, Windows/Linux `pq mini`, and VS Code / Cursor / Antigravity IDE sidebar) uses a warm Claude Code charcoal palette, opens to a clean **Recents** tab across all detected agents (showing 5 sessions at a time with smooth scroll pagination), and lets you click any session to evaluate it immediately — including **folderless / scratch chats** (grouped cleanly under `General / Scratch`):
 
 | Agent | Session Discovery (macOS & Windows) | Native Plugin / Bar UI |
 | --- | --- | --- |
@@ -122,7 +122,7 @@ Or install PromptyQ directly as a native Claude Desktop & Claude Code plugin for
 
 Inside Claude Desktop and Claude Code, the **AbovePrompt Band** displays live Craft Score, Efficiency, Context Health, Project Mastery, and 5 Core Habits directly above your prompt input:
 - **`Off` / `Live`** — pause or enable tracking for the current repository.
-- **`Capu ▴` / `Capu ▾`** *(Claude Desktop)* — collapse or expand **Capu**, the animated white-headed capuchin companion perched and hanging along a transparent branch rail above the band (stays calm at rest, triggers one of 11,172 non-repeating over/under-branch scenes and dev vignettes on manual **Refresh**, and naps on the branch or in an under-branch leaf hammock when `Off`).
+- **`Capu ▴` / `Capu ▾`** *(Claude Desktop)* — collapse or expand **Capu**, the animated white-headed capuchin companion perched and hanging along a transparent branch rail above the band. Capu stays calm at rest, reacts to your live score tier on manual **Refresh** and at rest (**Bad `< 55` / polluted:** worried face, temple sweat drop, startled jump-hops, branch-slip save, facepalm & prod-fire vignettes; **Okay `55–79`:** 11,172 non-repeating over/under-branch scenes and dev vignettes; **Good `>= 80`:** dark mini shades, vine vault fist-pump, trapeze salute, victory cheer hop & rocket/trophy/confetti vignettes), and naps on the branch or in an under-branch leaf hammock when `Off`.
 - **`Refresh`** — flush local transcripts, sync live scores, and advance Capu to its next scene.
 - **`▴` / `▾`** — collapse between the 1-line compact strip and full 4-column + 5-habit grid.
 
