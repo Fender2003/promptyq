@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import sqlite3
@@ -186,6 +187,287 @@ _USER_REQ_INNER_RE = re.compile(r"<(?:user_request|user_query)>(.*?)</(?:user_re
 _IDE_TAG_ONLY_RE = re.compile(r"^\s*(?:<ide_[a-z0-9_]+[^>]*>.*?</ide_[a-z0-9_]+>\s*)+$", re.S | re.I)
 _AG_CONV_ID_RE = re.compile(r"provider-instance(?:%3A|:)antigravity(?:%3A|:)([0-9a-fA-F-]{8,64})")
 _AG_WORKSPACE_RE = re.compile(r"Active Workspaces:\s*\n\s*-\s*([^\n\r]+)", re.I)
+_UNIFIED_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@", re.M)
+_OS_HOME_PREFIX_RE = re.compile(r"^(?:[a-zA-Z]:)?/(?:Users|home)/[^/]+/", re.I)
+_WIN_DRIVE_PREFIX_RE = re.compile(r"^[a-zA-Z]:/")
+_T3_MAX_FILE_DIFF_CHARS = 16_000
+_T3_MAX_TURN_DIFF_CHARS = 64_000
+_FAILED_ITEM_STATUSES = frozenset({"failed", "error", "cancelled", "canceled", "rejected"})
+
+
+def _safe_nonneg_int(val: Any) -> int:
+    """Safely parse a non-negative integer (rejects bool and non-numeric values like git binary '-')."""
+    if isinstance(val, bool) or val is None:
+        return 0
+    try:
+        return max(0, int(val))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _strip_prefix_norm(raw: str, prefix: str) -> Optional[str]:
+    """Strip directory ``prefix`` from ``raw`` (handling macOS /private symlinks and Windows drive case)."""
+    if not prefix:
+        return None
+    p = _norm_slashes(prefix).rstrip("/")
+    if not p:
+        return None
+    candidates = [p]
+    try:
+        rp = _norm_slashes(str(Path(prefix).expanduser().resolve())).rstrip("/")
+        if rp and rp not in candidates:
+            candidates.append(rp)
+    except OSError:
+        pass
+    if p.startswith("/private/"):
+        candidates.append(p[len("/private"):])
+    elif p.startswith(("/var/", "/tmp/")):
+        candidates.append("/private" + p)
+
+    raw_low = raw.lower()
+    for cand in candidates:
+        if raw.startswith(cand + "/"):
+            return raw[len(cand) + 1 :]
+        if _WIN_DRIVE_PREFIX_RE.match(cand) and raw_low.startswith(cand.lower() + "/"):
+            return raw[len(cand) + 1 :]
+    return None
+
+
+def _relativize_diff_path(
+    path: str,
+    *,
+    ws_root: str = "",
+    home_dir: Optional[str | Path] = None,
+    strip_diff_prefix: bool = False,
+) -> str:
+    """Strip workspace root or OS home prefixes so emitted diff headers stay repo-relative and traversal-free."""
+    raw = _norm_slashes(str(path or "").split("\t", 1)[0])
+    if not raw or raw == "/dev/null":
+        return ""
+    if strip_diff_prefix and raw.startswith(("a/", "b/")):
+        raw = raw[2:]
+
+    stripped = _strip_prefix_norm(raw, ws_root)
+    if stripped is not None:
+        raw = stripped
+    else:
+        home_stripped = _strip_prefix_norm(raw, str(_home_root(home_dir)))
+        if home_stripped is not None:
+            raw = home_stripped
+        else:
+            raw = _OS_HOME_PREFIX_RE.sub("", raw)
+            raw = _WIN_DRIVE_PREFIX_RE.sub("", raw)
+
+    # Collapse slashes and reject any path-traversal escape via `..`
+    raw = raw.lstrip("/")
+    if not raw:
+        return ""
+    norm = posixpath.normpath(raw)
+    if norm in ("", ".", "..") or norm.startswith("../"):
+        return ""
+    return norm
+
+
+def _split_t3code_diff_blocks(lines: List[str]) -> List[List[str]]:
+    """Split a multi-file unified diff string into per-file blocks safely."""
+    blocks: List[List[str]] = []
+    cur: List[str] = []
+    in_hunk = False
+    has_git_hdr = False
+    for idx, line in enumerate(lines):
+        is_git_start = line.startswith("diff --git ")
+        is_headerless_start = (
+            not is_git_start
+            and not has_git_hdr
+            and line.startswith("--- ")
+            and idx + 1 < len(lines)
+            and lines[idx + 1].startswith("+++ ")
+            and (
+                not cur
+                or (
+                    in_hunk
+                    and idx + 2 < len(lines)
+                    and bool(_UNIFIED_HUNK_RE.match(lines[idx + 2]))
+                )
+            )
+        )
+        if is_git_start or (is_headerless_start and cur and in_hunk):
+            if cur:
+                blocks.append(cur)
+            cur = [line]
+            in_hunk = False
+            has_git_hdr = is_git_start
+            continue
+        if line.startswith("@@ "):
+            in_hunk = True
+        cur.append(line)
+    if cur:
+        blocks.append(cur)
+    return blocks
+
+
+def _normalize_single_t3code_diff_block(
+    file_name: str,
+    lines: List[str],
+    *,
+    ws_root: str = "",
+    home_dir: Optional[str | Path] = None,
+    max_chars: int = _T3_MAX_FILE_DIFF_CHARS,
+) -> Optional[Dict[str, Any]]:
+    raw_block = "\n".join(lines)
+    has_git_hdr = bool(lines) and lines[0].startswith("diff --git ")
+    if not has_git_hdr and not _UNIFIED_HUNK_RE.search(raw_block):
+        return None
+
+    status = "modified"
+    added = 0
+    removed = 0
+    hunk_start_idx: Optional[int] = None
+    in_hunk = False
+    header_rel = ""
+    old_header_rel = ""
+    rename_from = ""
+    rename_to = ""
+
+    for idx, line in enumerate(lines):
+        if not in_hunk:
+            if line.startswith("@@ "):
+                hunk_start_idx = idx
+                in_hunk = True
+                continue
+            if line.startswith("diff --git "):
+                parts = line.split(" b/", 1)
+                if len(parts) == 2 and not header_rel:
+                    header_rel = _relativize_diff_path(
+                        parts[1], ws_root=ws_root, home_dir=home_dir, strip_diff_prefix=False
+                    )
+            elif line.startswith("new file mode"):
+                status = "added"
+            elif line.startswith("deleted file mode"):
+                status = "deleted"
+            elif line.startswith("rename from "):
+                rename_from = _relativize_diff_path(
+                    line[len("rename from "):], ws_root=ws_root, home_dir=home_dir, strip_diff_prefix=False
+                )
+            elif line.startswith("rename to "):
+                status = "renamed"
+                rename_to = _relativize_diff_path(
+                    line[len("rename to "):], ws_root=ws_root, home_dir=home_dir, strip_diff_prefix=False
+                )
+                if rename_to:
+                    header_rel = rename_to
+            elif line.startswith("--- "):
+                tgt = line[4:].strip().split("\t", 1)[0].strip()
+                if tgt == "/dev/null":
+                    status = "added"
+                elif not old_header_rel:
+                    old_header_rel = _relativize_diff_path(
+                        tgt, ws_root=ws_root, home_dir=home_dir, strip_diff_prefix=True
+                    )
+            elif line.startswith("+++ "):
+                tgt = line[4:].strip().split("\t", 1)[0].strip()
+                if tgt == "/dev/null":
+                    status = "deleted"
+                else:
+                    cand = _relativize_diff_path(
+                        tgt, ws_root=ws_root, home_dir=home_dir, strip_diff_prefix=True
+                    )
+                    if cand:
+                        header_rel = cand
+            continue
+
+        # Inside a unified diff hunk: count every added/removed line accurately
+        if line.startswith("@@ "):
+            continue
+        if line.startswith("+"):
+            added += 1
+        elif line.startswith("-"):
+            removed += 1
+
+    rel = header_rel or old_header_rel or _relativize_diff_path(
+        file_name, ws_root=ws_root, home_dir=home_dir, strip_diff_prefix=False
+    )
+    if not rel:
+        return None
+
+    old_path = rename_from or old_header_rel or rel
+    old_hdr = "--- /dev/null" if status == "added" else f"--- a/{old_path}"
+    new_hdr = "+++ /dev/null" if status == "deleted" else f"+++ b/{rel}"
+    body_lines = lines[hunk_start_idx:] if hunk_start_idx is not None else []
+    header_lines = [f"diff --git a/{old_path} b/{rel}"]
+    if status == "added":
+        header_lines.append("new file mode 100644")
+    elif status == "deleted":
+        header_lines.append("deleted file mode 100644")
+    elif status == "renamed" and rename_from and rename_to:
+        header_lines.append(f"rename from {rename_from}")
+        header_lines.append(f"rename to {rename_to}")
+    if body_lines:
+        header_lines.extend([old_hdr, new_hdr])
+    patch_text = "\n".join(header_lines + body_lines)
+
+    truncated = False
+    if len(patch_text) > max_chars:
+        cut = patch_text.rfind("\n", 0, max_chars)
+        patch_text = patch_text[: cut if cut > 0 else max_chars]
+        truncated = True
+
+    return {
+        "path": rel,
+        "status": status,
+        "added": added,
+        "removed": removed,
+        "patch": patch_text,
+        "truncated": truncated,
+    }
+
+
+def _normalize_t3code_diff_blocks(
+    file_name: str,
+    diff_str: str,
+    *,
+    ws_root: str = "",
+    home_dir: Optional[str | Path] = None,
+    max_chars: int = _T3_MAX_FILE_DIFF_CHARS,
+) -> List[Dict[str, Any]]:
+    """Convert a single- or multi-file T3 Code ``diffStr`` into redacted canonical unified git diff blocks."""
+    raw_diff = str(diff_str or "").strip("\r\n")
+    if not raw_diff:
+        return []
+    redacted = redact_sensitive_text(raw_diff)
+    blocks = _split_t3code_diff_blocks(redacted.splitlines())
+    out: List[Dict[str, Any]] = []
+    for blk in blocks:
+        fallback_name = file_name if len(blocks) == 1 else ""
+        parsed = _normalize_single_t3code_diff_block(
+            fallback_name,
+            blk,
+            ws_root=ws_root,
+            home_dir=home_dir,
+            max_chars=max_chars,
+        )
+        if parsed is not None:
+            out.append(parsed)
+    return out
+
+
+def _normalize_t3code_diff_str(
+    file_name: str,
+    diff_str: str,
+    *,
+    ws_root: str = "",
+    home_dir: Optional[str | Path] = None,
+    max_chars: int = _T3_MAX_FILE_DIFF_CHARS,
+) -> Optional[Dict[str, Any]]:
+    """Return the first normalized diff block for single-file callers."""
+    blocks = _normalize_t3code_diff_blocks(
+        file_name,
+        diff_str,
+        ws_root=ws_root,
+        home_dir=home_dir,
+        max_chars=max_chars,
+    )
+    return blocks[0] if blocks else None
 
 
 def _iso_now() -> str:
@@ -1427,7 +1709,7 @@ def extract_t3code_session_events(
     user_id: str,
     home_dir: Optional[str | Path] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    """Extract canonical PromptyQ events for one T3 Code thread (with Antigravity token enrichment)."""
+    """Extract canonical PromptyQ events (including file diffs and checkpoints) for one T3 Code thread."""
     raw_tid = thread_id[3:] if thread_id.startswith("t3:") else thread_id
     session_id = f"t3:{raw_tid}"
     conn = _open_sqlite_readonly(db_path)
@@ -1445,6 +1727,7 @@ def extract_t3code_session_events(
             return [], {}
         has_projects_tbl = "projection_projects" in tables
         has_items_tbl = "orchestration_v2_projection_turn_items" in tables
+        has_checkpoints_tbl = "orchestration_v2_projection_checkpoints" in tables
         if has_projects_tbl:
             trow = conn.execute(
                 """
@@ -1505,6 +1788,21 @@ def extract_t3code_session_events(
             if has_items_tbl
             else []
         )
+
+        checkpoints: List[Any] = []
+        if has_checkpoints_tbl:
+            try:
+                checkpoints = conn.execute(
+                    """
+                    SELECT checkpoint_id, run_id, status, captured_at, payload_json
+                    FROM orchestration_v2_projection_checkpoints
+                    WHERE thread_id = ?
+                    ORDER BY captured_at ASC, rowid ASC
+                    """,
+                    (raw_tid,),
+                ).fetchall()
+            except sqlite3.Error:
+                checkpoints = []
 
         # Map run_id -> turn_index from ordered user messages
         run_to_turn: Dict[str, int] = {}
@@ -1568,6 +1866,19 @@ def extract_t3code_session_events(
                         },
                     })
 
+        # Accumulate per-turn file diffs from file_change turn items + git checkpoints
+        # turn_diffs[t_idx] = {"ts": str, "patches": List[str], "files": Dict[path, dict], "truncated": bool}
+        turn_diffs: Dict[int, Dict[str, Any]] = {}
+
+        def _ensure_turn_diff(t_i: int, ts_val: str) -> Dict[str, Any]:
+            bucket = turn_diffs.get(t_i)
+            if bucket is None:
+                bucket = {"ts": ts_val, "patches": [], "files": {}, "truncated": False}
+                turn_diffs[t_i] = bucket
+            elif ts_val > bucket["ts"]:
+                bucket["ts"] = ts_val
+            return bucket
+
         # Discover any linked Antigravity conversation IDs for exact token/cache enrichment
         ag_conv_ids: List[str] = []
         seen_ag: set[str] = set()
@@ -1579,6 +1890,7 @@ def extract_t3code_session_events(
                 ag_conv_ids.append(m_ag.group(1))
 
             itype = str(it["type"] or "").lower()
+            istatus = str(it["status"] or "").lower()
             rid = str(it["run_id"] or "")
             t_idx = run_to_turn.get(rid, max(1, turn_index))
             ts = _normalize_timestamp(it["updated_at"])
@@ -1594,7 +1906,7 @@ def extract_t3code_session_events(
             if itype == "command_execution":
                 cmd = redact_sensitive_text(str(pobj.get("input") or ""))
                 exit_code = pobj.get("exitCode")
-                exit_int = int(exit_code) if isinstance(exit_code, int) else (0 if str(it["status"]) == "completed" else None)
+                exit_int = int(exit_code) if isinstance(exit_code, int) else (0 if istatus == "completed" else None)
                 out_preview = redact_sensitive_text(str(pobj.get("output") or "")[:400])
                 ev_type = "test_run" if _is_test_command(cmd) else "command_completed"
                 events.append({
@@ -1618,8 +1930,43 @@ def extract_t3code_session_events(
                     },
                 })
             elif itype == "file_change":
+                if istatus in _FAILED_ITEM_STATUSES:
+                    continue
                 fname = str(pobj.get("fileName") or pobj.get("path") or "").strip()
-                if fname:
+                raw_diff = str(pobj.get("diffStr") or pobj.get("diff") or pobj.get("patch") or "")
+                parsed_blocks = _normalize_t3code_diff_blocks(
+                    fname,
+                    raw_diff,
+                    ws_root=ws_root,
+                    home_dir=home_dir,
+                )
+                if parsed_blocks:
+                    bucket = _ensure_turn_diff(t_idx, ts)
+                    file_paths: List[str] = []
+                    total_added = 0
+                    total_removed = 0
+                    for pb in parsed_blocks:
+                        rp = pb["path"]
+                        if rp not in file_paths:
+                            file_paths.append(rp)
+                        total_added += pb["added"]
+                        total_removed += pb["removed"]
+                        bucket["patches"].append(pb["patch"])
+                        if pb["truncated"]:
+                            bucket["truncated"] = True
+                        existing_meta = bucket["files"].get(rp)
+                        if existing_meta is None:
+                            bucket["files"][rp] = {
+                                "path": rp,
+                                "status": pb["status"],
+                                "added": pb["added"],
+                                "removed": pb["removed"],
+                            }
+                        else:
+                            existing_meta["added"] = int(existing_meta.get("added") or 0) + pb["added"]
+                            existing_meta["removed"] = int(existing_meta.get("removed") or 0) + pb["removed"]
+                            if pb["status"] != "modified":
+                                existing_meta["status"] = pb["status"]
                     events.append({
                         "id": make_shared_event_id("t3code", session_id, "file_edited", extra={"item": iid}),
                         "session_id": session_id,
@@ -1634,10 +1981,44 @@ def extract_t3code_session_events(
                             "cwd": ws_root,
                             "project": proj,
                             "tool_name": "edit_file",
-                            "file_path": fname,
-                            "files": [fname],
+                            "file_path": file_paths[0],
+                            "files": file_paths,
+                            "added": total_added,
+                            "removed": total_removed,
+                            "has_diff": True,
                         },
                     })
+                else:
+                    rel_path = _relativize_diff_path(
+                        fname, ws_root=ws_root, home_dir=home_dir, strip_diff_prefix=False
+                    )
+                    if rel_path:
+                        events.append({
+                            "id": make_shared_event_id("t3code", session_id, "file_edited", extra={"item": iid}),
+                            "session_id": session_id,
+                            "user_id": user_id,
+                            "turn_index": t_idx,
+                            "event_type": "file_edited",
+                            "timestamp": ts,
+                            "payload": {
+                                "provider": agent_provider,
+                                "agent": "t3code",
+                                "source": "tailer",
+                                "cwd": ws_root,
+                                "project": proj,
+                                "tool_name": "edit_file",
+                                "file_path": rel_path,
+                                "files": [rel_path],
+                            },
+                        })
+                        bucket = _ensure_turn_diff(t_idx, ts)
+                        if rel_path not in bucket["files"]:
+                            bucket["files"][rel_path] = {
+                                "path": rel_path,
+                                "status": "modified",
+                                "added": 0,
+                                "removed": 0,
+                            }
             elif itype == "subagent":
                 # Structured child execution telemetry only — NEVER a user prompt!
                 sub_id = str(pobj.get("subagentId") or pobj.get("childThreadId") or iid)
@@ -1663,6 +2044,102 @@ def extract_t3code_session_events(
                         "status": str(pobj.get("status") or it["status"] or "completed"),
                     },
                 })
+
+        # Merge checkpoint file summaries (captures shell/script edits even when no file_change item ran)
+        for cp in checkpoints:
+            cstatus = str(cp["status"] or "").lower()
+            if cstatus in _FAILED_ITEM_STATUSES:
+                continue
+            rid = str(cp["run_id"] or "")
+            t_idx = run_to_turn.get(rid, max(1, turn_index))
+            ts = _normalize_timestamp(cp["captured_at"])
+            cp_obj: Dict[str, Any] = {}
+            if cp["payload_json"]:
+                try:
+                    loaded = json.loads(cp["payload_json"])
+                    if isinstance(loaded, dict):
+                        cp_obj = loaded
+                except json.JSONDecodeError:
+                    pass
+            cp_files = cp_obj.get("files")
+            if not isinstance(cp_files, list) or not cp_files:
+                continue
+            bucket = _ensure_turn_diff(t_idx, ts)
+            for cf in cp_files:
+                if not isinstance(cf, dict):
+                    continue
+                cf_path = _relativize_diff_path(
+                    str(cf.get("path") or cf.get("fileName") or ""),
+                    ws_root=ws_root,
+                    home_dir=home_dir,
+                )
+                if not cf_path:
+                    continue
+                raw_kind = str(cf.get("kind") or cf.get("status") or "modified").lower()
+                cf_status = {
+                    "add": "added",
+                    "added": "added",
+                    "create": "added",
+                    "delete": "deleted",
+                    "deleted": "deleted",
+                    "remove": "deleted",
+                    "rename": "renamed",
+                    "renamed": "renamed",
+                }.get(raw_kind, "modified")
+                cf_added = _safe_nonneg_int(cf.get("additions") if cf.get("additions") is not None else cf.get("added"))
+                cf_removed = _safe_nonneg_int(cf.get("deletions") if cf.get("deletions") is not None else cf.get("removed"))
+                existing_meta = bucket["files"].get(cf_path)
+                if existing_meta is None:
+                    bucket["files"][cf_path] = {
+                        "path": cf_path,
+                        "status": cf_status,
+                        "added": cf_added,
+                        "removed": cf_removed,
+                    }
+                else:
+                    existing_meta["added"] = max(int(existing_meta.get("added") or 0), cf_added)
+                    existing_meta["removed"] = max(int(existing_meta.get("removed") or 0), cf_removed)
+                    if existing_meta.get("status") == "modified" and cf_status != "modified":
+                        existing_meta["status"] = cf_status
+
+        # Emit one canonical diff_snapshot per turn with changed files (consumed by Core Engine AST & domain packs)
+        for t_i in sorted(turn_diffs):
+            bucket = turn_diffs[t_i]
+            files_list = list(bucket["files"].values())
+            if not files_list:
+                continue
+            combined_patch = "\n".join(bucket["patches"])
+            truncated = bool(bucket["truncated"])
+            if len(combined_patch) > _T3_MAX_TURN_DIFF_CHARS:
+                cut = combined_patch.rfind("\n", 0, _T3_MAX_TURN_DIFF_CHARS)
+                combined_patch = combined_patch[: cut if cut > 0 else _T3_MAX_TURN_DIFF_CHARS]
+                truncated = True
+            diff_payload: Dict[str, Any] = {
+                "provider": agent_provider,
+                "agent": "t3code",
+                "source": "t3code_file_change",
+                "cwd": ws_root,
+                "project": proj,
+                "patch": combined_patch,
+                "files": files_list,
+                "truncated": truncated,
+            }
+            diff_digest = hashlib.sha256(
+                json.dumps(
+                    {"patch": combined_patch, "files": files_list},
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            ).hexdigest()[:12]
+            events.append({
+                "id": make_shared_event_id("t3code", session_id, "diff_snapshot", extra={"t": t_i, "h": diff_digest}),
+                "session_id": session_id,
+                "user_id": user_id,
+                "turn_index": t_i,
+                "event_type": "diff_snapshot",
+                "timestamp": bucket["ts"],
+                "payload": diff_payload,
+            })
 
         # Enrich with exact token/cache/model metrics from linked Antigravity brain transcripts
         for conv_id in ag_conv_ids:

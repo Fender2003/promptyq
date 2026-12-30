@@ -594,3 +594,278 @@ def test_registry_preserves_evaluated_sessions_and_cursor_hook_mapping(tmp_path:
     assert _canonical_event_type("cursor", "beforeToolUse") == "tool_started"
     assert _canonical_event_type("cursor", "stop") == "response_received"
     assert _canonical_event_type("cursor", "sessionEnd") == "session_ended"
+
+
+def _make_t3_db_with_diffs_and_checkpoints(db_path: Path, ws_root: str) -> None:
+    from datetime import datetime, timezone
+
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE projection_projects (
+                project_id TEXT PRIMARY KEY,
+                title TEXT,
+                workspace_root TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_threads (
+                thread_id TEXT PRIMARY KEY,
+                project_id TEXT,
+                title TEXT,
+                default_provider TEXT,
+                created_at TEXT,
+                updated_at TEXT,
+                deleted_at TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_messages (
+                message_id TEXT PRIMARY KEY,
+                thread_id TEXT,
+                run_id TEXT,
+                role TEXT,
+                created_at TEXT,
+                payload_json TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_turn_items (
+                turn_item_id TEXT PRIMARY KEY,
+                thread_id TEXT,
+                run_id TEXT,
+                ordinal INTEGER,
+                type TEXT,
+                status TEXT,
+                updated_at TEXT,
+                payload_json TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_checkpoints (
+                checkpoint_id TEXT PRIMARY KEY,
+                thread_id TEXT,
+                run_id TEXT,
+                status TEXT,
+                captured_at TEXT,
+                payload_json TEXT
+            );
+            """
+        )
+        now = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            "INSERT INTO projection_projects VALUES (?, ?, ?)",
+            ("proj-local", "demo-api", ws_root),
+        )
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?, NULL)",
+            ("thr-local-1", "proj-local", "Harden auth middleware", "antigravity", now, now),
+        )
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, ?, ?, ?)",
+            ("m-1", "thr-local-1", "run-1", "user", now, json.dumps({"text": "Fix JWT validation in app/auth.py and add tests."})),
+        )
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, ?, ?, ?)",
+            ("m-2", "thr-local-1", "run-1", "assistant", now, json.dumps({"text": "Updated app/auth.py and verified tests."})),
+        )
+        raw_diff = (
+            f"--- {ws_root}/app/auth.py\n"
+            f"+++ {ws_root}/app/auth.py\n"
+            "@@ -10,3 +10,5 @@\n"
+            " def verify(tok):\n"
+            "-    return True\n"
+            "+    api_key = 'sk-proj-1234567890abcdefghijklmnop'\n"
+            "+    return bool(tok and api_key)\n"
+        )
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "item-fc-1",
+                "thr-local-1",
+                "run-1",
+                1,
+                "file_change",
+                "completed",
+                now,
+                json.dumps({"fileName": f"{ws_root}/app/auth.py", "diffStr": raw_diff}),
+            ),
+        )
+        # Failed edit whose diffStr is an error string (must be skipped cleanly)
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "item-fc-fail",
+                "thr-local-1",
+                "run-1",
+                2,
+                "file_change",
+                "failed",
+                now,
+                json.dumps({"fileName": f"{ws_root}/app/broken.py", "diffStr": "no edits were applied; target not found"}),
+            ),
+        )
+        # Checkpoint capturing a shell-edited file not in file_change items
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_checkpoints VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                "cp-1",
+                "thr-local-1",
+                "run-1",
+                "completed",
+                now,
+                json.dumps({
+                    "files": [
+                        {"path": "app/auth.py", "kind": "modified", "additions": 2, "deletions": 1},
+                        {"path": "scripts/deploy.sh", "kind": "modified", "additions": 4, "deletions": 1},
+                    ]
+                }),
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_t3code_extracts_diff_snapshot_and_checkpoints_with_redaction(tmp_path: Path) -> None:
+    from promptyq_client.pq_sessions import extract_t3code_session_events
+
+    fake_home = tmp_path / "local_home"
+    ws_root = str(fake_home / "demo-api")
+    db_path = fake_home / ".t3" / "userdata" / "statev2.sqlite"
+    _make_t3_db_with_diffs_and_checkpoints(db_path, ws_root)
+
+    events, _meta = extract_t3code_session_events(
+        db_path,
+        "t3:thr-local-1",
+        user_id="anon_test",
+        home_dir=fake_home,
+    )
+
+    prompts = [e for e in events if e["event_type"] == "prompt_submitted"]
+    assert len(prompts) == 1
+
+    # Failed file_change must be skipped
+    edited = [e for e in events if e["event_type"] == "file_edited"]
+    assert len(edited) == 1
+    assert edited[0]["payload"]["file_path"] == "app/auth.py"
+    assert edited[0]["payload"]["added"] == 2
+    assert edited[0]["payload"]["removed"] == 1
+
+    snaps = [e for e in events if e["event_type"] == "diff_snapshot"]
+    assert len(snaps) == 1
+    snap_payload = snaps[0]["payload"]
+    assert "diff --git a/app/auth.py b/app/auth.py" in snap_payload["patch"]
+    assert str(fake_home) not in snap_payload["patch"]  # repo-relative only
+    assert "sk-proj-1234567890abcdefghijklmnop" not in snap_payload["patch"]  # secret redacted
+
+    files_by_path = {f["path"]: f for f in snap_payload["files"]}
+    assert set(files_by_path.keys()) == {"app/auth.py", "scripts/deploy.sh"}
+    assert files_by_path["app/auth.py"]["added"] == 2
+    assert files_by_path["app/auth.py"]["removed"] == 1
+    assert files_by_path["scripts/deploy.sh"]["added"] == 4
+    assert files_by_path["scripts/deploy.sh"]["removed"] == 1
+
+
+def test_t3code_diff_edge_cases_and_security_guards(tmp_path: Path) -> None:
+    from promptyq_client.pq_sessions import (
+        _normalize_t3code_diff_blocks,
+        _relativize_diff_path,
+        extract_t3code_session_events,
+    )
+
+    # 1. Path relativization: preserves real `a/` and `b/` directories, strips OS home prefixes, rejects traversal
+    assert _relativize_diff_path("/repo/a/foo.py", ws_root="/repo") == "a/foo.py"
+    assert _relativize_diff_path("/Users/alice/work/proj/app.py", ws_root="") == "work/proj/app.py"
+    assert _relativize_diff_path("/repo/../../etc/passwd", ws_root="/repo") == ""
+    assert _relativize_diff_path("../../.ssh/id_rsa", ws_root="/repo") == ""
+    hdr_only_b = _normalize_t3code_diff_blocks("", "diff --git a/b/file.py b/b/file.py\nnew file mode 100644\n")
+    assert len(hdr_only_b) == 1 and hdr_only_b[0]["path"] == "b/file.py"
+
+    # -U0 git diff with trailing `--- `/`+++ ` immediately followed by next hunk must NOT split
+    u0_git = (
+        "diff --git a/app/counter.c b/app/counter.c\n"
+        "--- a/app/counter.c\n"
+        "+++ b/app/counter.c\n"
+        "@@ -1,1 +1,1 @@\n"
+        "--- count;\n"
+        "+++ count;\n"
+        "@@ -10,1 +10,2 @@\n"
+        " return count;\n"
+        "+// end\n"
+    )
+    u0_blocks = _normalize_t3code_diff_blocks("", u0_git)
+    assert len(u0_blocks) == 1
+    assert u0_blocks[0]["path"] == "app/counter.c"
+    assert u0_blocks[0]["added"] == 2 and u0_blocks[0]["removed"] == 1
+
+    # 2. Multi-file diff + added/deleted + hunk lines starting with `-- ` / `++ `
+    multi_diff = (
+        "--- /dev/null\n"
+        "+++ /Users/alice/repo/a/new.sql\t2026-12-30 12:00:00\n"
+        "@@ -0,0 +1,3 @@\n"
+        "+-- SQL header comment\n"
+        "+++ counter\n"
+        "+SELECT 1;\n"
+        "--- /Users/alice/repo/old.py\n"
+        "+++ /dev/null\n"
+        "@@ -1,2 +0,0 @@\n"
+        "--- old divider\n"
+        "-x = 1\n"
+    )
+    blocks = _normalize_t3code_diff_blocks("", multi_diff, ws_root="/Users/alice/repo")
+    assert len(blocks) == 2
+    assert blocks[0]["path"] == "a/new.sql"
+    assert blocks[0]["status"] == "added"
+    assert blocks[0]["added"] == 3 and blocks[0]["removed"] == 0
+    assert blocks[1]["path"] == "old.py"
+    assert blocks[1]["status"] == "deleted"
+    assert blocks[1]["removed"] == 2 and blocks[1]["added"] == 0
+    assert "/Users/alice" not in blocks[0]["patch"]
+    assert "/Users/alice" not in blocks[1]["patch"]
+
+    # 3. Binary checkpoint `"-"` counts do not crash and mid-turn edits change diff_snapshot event ID
+    fake_home = tmp_path / "edge_home"
+    ws_root = str(fake_home / "demo-api")
+    db_path = fake_home / ".t3" / "userdata" / "statev2.sqlite"
+    _make_t3_db_with_diffs_and_checkpoints(db_path, ws_root)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_checkpoints VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                "cp-bin",
+                "thr-local-1",
+                "run-1",
+                "completed",
+                "2026-12-30T13:00:00Z",
+                json.dumps({"files": [{"path": "assets/logo.png", "kind": "added", "additions": "-", "deletions": "-"}]}),
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    evs1, _ = extract_t3code_session_events(db_path, "t3:thr-local-1", user_id="u1", home_dir=fake_home)
+    snap1 = next(e for e in evs1 if e["event_type"] == "diff_snapshot")
+    assert any(f["path"] == "assets/logo.png" and f["added"] == 0 for f in snap1["payload"]["files"])
+
+    # Add a 2nd file_change in the SAME turn -> must produce a distinct diff_snapshot event ID
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "item-fc-2",
+                "thr-local-1",
+                "run-1",
+                3,
+                "file_change",
+                "completed",
+                "2026-12-30T13:01:00Z",
+                json.dumps({
+                    "fileName": f"{ws_root}/app/routes.py",
+                    "diffStr": f"--- {ws_root}/app/routes.py\n+++ {ws_root}/app/routes.py\n@@ -1,1 +1,2 @@\n x = 1\n+y = 2\n",
+                }),
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    evs2, _ = extract_t3code_session_events(db_path, "t3:thr-local-1", user_id="u1", home_dir=fake_home)
+    snap2 = next(e for e in evs2 if e["event_type"] == "diff_snapshot")
+    assert snap2["id"] != snap1["id"]
