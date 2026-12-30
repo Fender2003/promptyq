@@ -6,14 +6,14 @@
   },
   "metadata": {
     "description": "PromptyQ engineering craft score, token efficiency, hooks, and /pq skills for Grok Build CLI",
-    "version": "3.4.0"
+    "version": "3.4.1"
   },
   "plugins": [
     {
       "name": "promptyq",
       "source": "./",
       "description": "Live Craft Score, Token Efficiency, Context Health, hooks, and /pq skills for Grok Build CLI.",
-      "version": "3.4.0",
+      "version": "3.4.1",
       "license": "MIT",
       "homepage": "https://github.com/Fender2003/promptyq",
       "repository": "https://github.com/Fender2003/promptyq",

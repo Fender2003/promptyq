@@ -20,7 +20,15 @@ import {
   solveIK2,
   unitPerp,
 } from './capu-types'
-import type { CapuAnchorOverlay, CapuExpression, CapuPose, CapuStance, CapuVignette, Vec2 } from './capu-types'
+import type {
+  CapuAnchorOverlay,
+  CapuExpression,
+  CapuPose,
+  CapuScoreTier,
+  CapuStance,
+  CapuVignette,
+  Vec2,
+} from './capu-types'
 import { renderStaticRestProp, renderVignetteProps } from './capu-vignettes'
 
 /**
@@ -215,29 +223,79 @@ export function svgDefs(celebratory: boolean): string {
 
 /**
  * Refined anatomical White-Headed Capuchin head facing RIGHT (flip with scale(-1,1) for left).
- * Natural calm blink every ~6.2s; subtle understated telemetry cues (no nagging red badges!).
+ * Natural calm blink every ~6.2s; score-tiered face expressions:
+ * - 'bad'  : worried angled inner eyebrows, wide startled eye ring, nervous wavy grimace,
+ *            glistening blue sweat drop on temple, subtle amber stress cue (#d97706).
+ * - 'okay' : warm expressive primate face (calm / curious / focused / happy).
+ * - 'good' : sleek mini dark aviator shades with sky-blue specular glint, confident grin,
+ *            warm sunlit glow & gold star sparkle (#eab308).
  */
-function shadedCapuHead(alert: boolean, celebratory: boolean, expr: CapuExpression = 'calm'): string {
-  // Subtle, tasteful telemetry indicators (quiet amber thought-dots when polluted, refined gold sparkle when >=80)
-  const moodHint = alert
-    ? `<g opacity="0.88"><circle cx="10.4" cy="-9.2" r="1.05" fill="#d97706"/><circle cx="13.2" cy="-10.6" r="1.25" fill="#f59e0b"/><circle cx="16.4" cy="-11.4" r="1.45" fill="#fbbf24"/></g>`
-    : celebratory
-      ? `<polygon points="11.2,-13.4 12.1,-10.9 14.6,-10.0 12.1,-9.1 11.2,-6.6 10.3,-9.1 7.8,-10.0 10.3,-10.9" fill="#eab308" opacity="0.72"/>`
+function shadedCapuHead(
+  alert: boolean,
+  celebratory: boolean,
+  expr: CapuExpression = 'calm',
+  tier: CapuScoreTier = 'okay',
+): string {
+  const isBad = tier === 'bad' || alert || expr === 'worried'
+  const isGood = !isBad && (tier === 'good' || celebratory || expr === 'cool')
+
+  // Score-tiered mood accents (no harsh red banners, crisp & readable on dark/light UIs)
+  const moodHint = isBad
+    ? `<g opacity="0.92">` +
+      // Glistening blue worry sweat drop on Capu's temple
+      `<path d="M -0.8 -4.4 C -2.2 -2.6, -2.5 -0.8, -0.8 -0.6 C 0.9 -0.8, 0.6 -2.6, -0.8 -4.4 Z" fill="#38bdf8" stroke="#0284c7" stroke-width="0.45"/>` +
+      `<circle cx="-1.2" cy="-1.9" r="0.42" fill="#e0f2fe"/>` +
+      // Subtle amber worry flicks above forehead
+      `<circle cx="10.4" cy="-9.2" r="1.05" fill="#d97706"/>` +
+      `<circle cx="13.2" cy="-10.6" r="1.25" fill="#f59e0b"/>` +
+      `<circle cx="16.4" cy="-11.4" r="1.45" fill="#fbbf24"/>` +
+      `</g>`
+    : isGood
+      ? `<polygon points="11.4,-13.8 12.3,-11.2 14.9,-10.3 12.3,-9.4 11.4,-6.8 10.5,-9.4 7.9,-10.3 10.5,-11.2" fill="#eab308" opacity="0.82"/>`
       : ''
 
-  const browPath =
-    expr === 'focused'
+  const browPath = isBad
+    ? 'M 3.2 -4.8 Q 5.2 -3.6, 7.6 -4.6'
+    : expr === 'focused'
       ? 'M 3.6 -3.8 Q 5.6 -3.5, 7.6 -4.0'
       : expr === 'curious'
         ? 'M 3.6 -4.4 Q 5.6 -5.4, 7.6 -4.0'
         : 'M 3.6 -4.0 Q 5.6 -4.6, 7.6 -3.7'
 
-  const mouthPath =
-    expr === 'happy'
-      ? 'M 4.4 1.8 Q 6.4 3.3, 8.2 1.7'
+  const mouthPath = isBad
+    ? 'M 4.4 2.4 Q 5.4 1.4, 6.4 2.3 Q 7.4 3.1, 8.2 2.1'
+    : isGood || expr === 'happy'
+      ? 'M 4.3 1.6 Q 6.5 3.5, 8.5 1.5'
       : expr === 'focused'
         ? 'M 4.6 2.1 Q 6.2 2.2, 7.8 1.9'
         : 'M 4.6 1.9 Q 6.3 2.8, 7.9 1.8'
+
+  // Expressive eye: unified blinking sclera+pupil when bad, sleek cool mini shades when good, natural eye when okay
+  const eyeBlock = isGood
+    ? // Natural eye underneath + sleek dark mini sunglasses perched crisply on the bridge!
+      `<ellipse cx="5.4" cy="-1.8" rx="1.65" ry="1.8" fill="#18100c">` +
+      `<animate attributeName="ry" values="1.8;1.8;0.14;1.8;1.8" keyTimes="0;0.93;0.955;0.98;1" dur="6.2s" repeatCount="indefinite"/>` +
+      `</ellipse>` +
+      `<g class="capu-shades">` +
+      `<line x1="-2.2" y1="-2.6" x2="2.6" y2="-2.2" stroke="#1e293b" stroke-width="0.95" stroke-linecap="round"/>` +
+      `<rect x="2.5" y="-3.6" width="6.2" height="3.2" rx="1.2" fill="#0f172a" stroke="#eab308" stroke-width="0.65"/>` +
+      `<line x1="3.6" y1="-1.1" x2="5.4" y2="-3.1" stroke="#38bdf8" stroke-width="0.85" stroke-linecap="round" opacity="0.85"/>` +
+      `<line x1="5.7" y1="-1.0" x2="6.8" y2="-2.4" stroke="#fef08a" stroke-width="0.6" stroke-linecap="round" opacity="0.72"/>` +
+      `</g>`
+    : isBad
+      ? // Wide worried sclera + startled pupil blink together as one group (zero floating pupil dot!)
+        `<g transform="translate(5.4,-1.8)"><g>` +
+        `<animateTransform attributeName="transform" type="scale" values="1 1;1 1;1 0.08;1 1;1 1" keyTimes="0;0.93;0.955;0.98;1" dur="6.2s" repeatCount="indefinite"/>` +
+        `<ellipse cx="0" cy="0" rx="2.15" ry="2.25" fill="#fffbeb" stroke="#7d4f38" stroke-width="0.45"/>` +
+        `<circle cx="0.2" cy="0.1" r="1.15" fill="#18100c"/>` +
+        `<circle cx="0.65" cy="-0.4" r="0.45" fill="#ffffff"/>` +
+        `</g></g>`
+      : `<ellipse cx="5.4" cy="-1.8" rx="1.65" ry="1.8" fill="#18100c">` +
+        `<animate attributeName="ry" values="1.8;1.8;0.14;1.8;1.8" keyTimes="0;0.93;0.955;0.98;1" dur="6.2s" repeatCount="indefinite"/>` +
+        `</ellipse>` +
+        `<circle cx="5.4" cy="-1.5" r="0.9" fill="#6b4423" opacity="0.45"/>` +
+        `<circle cx="5.95" cy="-2.35" r="0.58" fill="#ffffff"/>` +
+        `<circle cx="4.95" cy="-1.2" r="0.26" fill="#ffffff" opacity="0.68"/>`
 
   return (
     // Cupped ear nestled into cream ruff
@@ -249,18 +307,12 @@ function shadedCapuHead(alert: boolean, celebratory: boolean, expr: CapuExpressi
     `<path d="M -5.8 -5.8 C -1.8 -10.2, 5.4 -9.2, 7.9 -5.0 C 5.2 -4.2, 3.0 -5.2, 1.4 -3.1 C -0.4 -5.2, -3.4 -4.8, -5.8 -5.8 Z" fill="#1d1512"/>` +
     // Softly sculpted peach-tan face & gentle muzzle
     `<ellipse cx="4.5" cy="-0.8" rx="5.1" ry="4.7" fill="url(#pqFace)"/>` +
-    `<ellipse cx="3.3" cy="1.1" rx="1.7" ry="0.95" fill="#d9846c" opacity="0.28"/>` +
-    // Expressive amber-dark primate eye with natural calm ~6.2s blink
-    `<ellipse cx="5.4" cy="-1.8" rx="1.65" ry="1.8" fill="#18100c">` +
-    `<animate attributeName="ry" values="1.8;1.8;0.14;1.8;1.8" keyTimes="0;0.93;0.955;0.98;1" dur="6.2s" repeatCount="indefinite"/>` +
-    `</ellipse>` +
-    `<circle cx="5.4" cy="-1.5" r="0.9" fill="#6b4423" opacity="0.45"/>` +
-    `<circle cx="5.95" cy="-2.35" r="0.58" fill="#ffffff"/>` +
-    `<circle cx="4.95" cy="-1.2" r="0.26" fill="#ffffff" opacity="0.68"/>` +
-    `<path d="${browPath}" fill="none" stroke="#8f5f44" stroke-width="0.72" stroke-linecap="round" opacity="0.7"/>` +
+    `<ellipse cx="3.3" cy="1.1" rx="1.7" ry="0.95" fill="#d9846c" opacity="${isBad ? '0.16' : '0.28'}"/>` +
+    eyeBlock +
+    `<path d="${browPath}" fill="none" stroke="#8f5f44" stroke-width="${isBad ? '0.92' : '0.72'}" stroke-linecap="round" opacity="${isBad ? '0.9' : '0.7'}"/>` +
     // Delicate primate nose & muzzle line
     `<ellipse cx="8.1" cy="0.2" rx="0.85" ry="0.62" fill="#8b5a40"/>` +
-    `<path d="${mouthPath}" fill="none" stroke="#7d4f38" stroke-width="0.95" stroke-linecap="round"/>` +
+    `<path d="${mouthPath}" fill="none" stroke="#7d4f38" stroke-width="0.98" stroke-linecap="round"/>` +
     moodHint
   )
 }
@@ -523,6 +575,7 @@ export function renderCapuScene(
   endStance: CapuStance,
   xFrom: number,
   xTo: number,
+  tier: CapuScoreTier = 'okay',
 ): { backLayer: string; frontLayer: string } {
   const L_UA = 9.2
   const L_FA = 9.4
@@ -579,8 +632,8 @@ export function renderCapuScene(
 
   const headContent =
     dir === 1
-      ? shadedCapuHead(alert, celebratory, restExpr)
-      : `<g transform="scale(-1,1)">${shadedCapuHead(alert, celebratory, restExpr)}</g>`
+      ? shadedCapuHead(alert, celebratory, restExpr, tier)
+      : `<g transform="scale(-1,1)">${shadedCapuHead(alert, celebratory, restExpr, tier)}</g>`
 
   const headBlock = isAnim
     ? `<g transform="translate(${p0.neckPos})">` +

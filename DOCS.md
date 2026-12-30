@@ -1,4 +1,4 @@
-# PromptyQ Documentation (`promptyq-client` v3.4.0)
+# PromptyQ Documentation (`promptyq-client` v3.4.1)
 
 > **Live Web Docs & Interactive Reference:** [https://v3.92-5-14-65.sslip.io/docs](https://v3.92-5-14-65.sslip.io/docs)
 
@@ -80,7 +80,7 @@ Install PromptyQ directly inside Claude Desktop or Claude Code via the official 
 The plugin renders the **AbovePrompt Band** directly above your prompt composer (coexisting cleanly with other plugins):
 
 - **`Off` | `Live`** — pause or resume tracking for the active repository.
-- **`Capu ▴` / `Capu ▾`** *(Claude Desktop only, persisted)* — collapse or expand **Capu**, the zero-dependency 2-bone IK white-headed capuchin companion on a transparent `720×112` branch rail above the band. Capu stays completely calm at rest (zero continuous looping distraction), plays one of **11,172** smooth non-repeating over/under-branch moves and developer micro-scenes (`git` branch rebase, `:wq`, `LGTM`, brass diff magnifier, mini-laptop, espresso mug, rubber duck, lo-fi headphones, KV-cache crystal, and more) when you click **Refresh**, and curls up on the bark or in an under-branch leaf hammock when `Off`.
+- **`Capu ▴` / `Capu ▾`** *(Claude Desktop only, persisted)* — collapse or expand **Capu**, the zero-dependency 2-bone IK white-headed capuchin companion on a transparent `720×112` branch rail above the band. Capu stays completely calm at rest (zero continuous looping distraction), reacts to your live score tier both facially at rest and with tier-matched actions on manual **Refresh** (**Bad `< 55` or polluted:** worried face, temple sweat drop, alarmed jump-hops, branch-slip save, facepalm, fire dash & error vignettes; **Okay `55–79`:** **11,172** smooth non-repeating over/under-branch moves and dev micro-scenes like `git` rebase, `:wq`, `LGTM`, diff magnifier, mini-laptop, espresso mug, rubber duck, lo-fi headphones, KV-cache crystal; **Good `>= 80`:** sleek mini shades, gold sparkle, vine-vault fist-pump, trapeze salute, victory cheer hop, tail trapeze & rocket/trophy/confetti vignettes), and curls up on the bark or in an under-branch leaf hammock when `Off`.
 - **`Refresh`** — runs `pq flush`, fetches fresh scores, and triggers Capu's next move (skipped while Capu is collapsed or `Off`).
 - **`▴` / `▾`** — collapse between the 1-line compact strip and full 4-KPI + 5-Habit card.
 
@@ -133,7 +133,7 @@ set -g status-right '#(pq statusline --plain)'
 
 ### T3 Code, Antigravity, Cursor, Grok CLI & Cross-Platform Side Panel (macOS & Windows)
 
-- **Agent → Session Selector (`PromptyQ.app` on macOS, `pq mini` on Windows/Linux, and IDE Sidebar):** Click the top header pill in the Side Panel to filter by detected coding agent (**Claude Code**, **T3 Code**, **Antigravity**, **Codex CLI**, **Cursor**, **Gemini CLI**, **Grok CLI**) and pick any recent session to evaluate on demand — including **folderless / scratch chats** mapped cleanly to `General / Scratch`. The repository folder picker remains available inside a collapsible secondary drawer.
+- **Recents & Agent → Session Selector (`PromptyQ.app` on macOS, `pq mini` on Windows/Linux, and IDE Sidebar):** Styled in Claude Code's warm charcoal palette. Click the top header pill in the Side Panel to browse **Recents** across all agents (5 sessions at a time with smooth scroll pagination) or filter by any detected coding agent (**Claude Code**, **T3 Code**, **Antigravity**, **Codex CLI**, **Cursor**, **Gemini CLI**, **Grok CLI**) and click any session to evaluate on demand — including **folderless / scratch chats** mapped cleanly to `General / Scratch`.
 - **T3 Code + Antigravity ACP:** Reads `~/.t3/userdata/statev2.sqlite` strictly read-only (`mode=ro`) and automatically enriches T3 turns backed by Antigravity ACP with exact input/output/KV-cache token metrics from the linked `transcript.jsonl`. Standalone Antigravity (`agy` / IDE) sessions are discovered without duplicating T3-linked brains, and `pq init` wires `agy`'s native `statusLine` (`~/.gemini/antigravity-cli/settings.json`).
 - **Cursor & Grok CLI (`grok-build`):** `pq init` supports Cursor hooks (`~/.cursor/hooks.json`) and Grok CLI hooks (`~/.grok/hooks/promptyq.json`) plus the native `.grok-plugin/marketplace.json` plugin manifest.
 - **Windows Side Panel (`pq mini`):** On Windows (and Linux), `pq mini` starts a loopback-only (`127.0.0.1`) same-origin bridge (`MiniLoopbackBridge`) and opens a slim Edge/Chrome `--app` side window so local Agent → Session discovery and 1-click evaluation work identically to native macOS `PromptyQ.app` with strict CSP intact.

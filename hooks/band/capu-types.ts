@@ -18,7 +18,9 @@ export type CapuStance =
   | 'hang_two_arm'
   | 'hang_tail_lounge'
 
-export type CapuManeuver =
+export type CapuScoreTier = 'bad' | 'okay' | 'good'
+
+export type CapuNormalManeuver =
   | 'under_brachiate'
   | 'arboreal_prowl'
   | 'tail_drop_traverse'
@@ -26,6 +28,20 @@ export type CapuManeuver =
   | 'one_arm_swing'
   | 'vine_pendulum'
   | 'double_hop_peek'
+
+export type CapuBadManeuver =
+  | 'panic_hop_scurry'
+  | 'branch_slip_save'
+  | 'nervous_pace_facepalm'
+  | 'frantic_fire_dash'
+
+export type CapuGoodManeuver =
+  | 'victory_vine_vault'
+  | 'hero_double_swing_salute'
+  | 'swag_moonwalk_hop'
+  | 'tail_trapeze_flourish'
+
+export type CapuManeuver = CapuNormalManeuver | CapuBadManeuver | CapuGoodManeuver
 
 export type CapuVignette =
   | 'diff_magnifier'
@@ -47,15 +63,23 @@ export type CapuVignette =
   | 'hex_acorn_snack'
   | 'coffee_bean_toss'
   | 'none_breeze_dapple'
+  | 'prod_fire_extinguish'
+  | 'sweat_panic_drops'
+  | 'stack_overflow_pile'
+  | 'ship_rocket_launch'
+  | 'golden_trophy_hoist'
+  | 'confetti_burst_ship'
 
-export type CapuExpression = 'calm' | 'curious' | 'focused' | 'happy'
+export type CapuExpression = 'calm' | 'curious' | 'focused' | 'happy' | 'worried' | 'cool'
 
 export type CapuMoodOpts = {
   alert?: boolean
   celebratory?: boolean
   threadStatus?: string
   overallScore?: number | null
+  efficiencyScore?: number | null
   kvCacheHitPct?: number | null
+  wastePct?: number | null
   domainGaps?: number
 }
 
@@ -67,6 +91,7 @@ export type CapuScenePlan = {
   endStance: CapuStance
   maneuver: CapuManeuver
   vignette: CapuVignette
+  tier: CapuScoreTier
 }
 
 export type CapuAnchorOverlay = {
@@ -158,7 +183,7 @@ export const CAPU_STANCES: readonly CapuStance[] = [
   'hang_tail_lounge',
 ]
 
-export const CAPU_MANEUVERS: readonly CapuManeuver[] = [
+export const CAPU_MANEUVERS: readonly CapuNormalManeuver[] = [
   'under_brachiate',
   'arboreal_prowl',
   'tail_drop_traverse',
@@ -166,6 +191,20 @@ export const CAPU_MANEUVERS: readonly CapuManeuver[] = [
   'one_arm_swing',
   'vine_pendulum',
   'double_hop_peek',
+]
+
+export const CAPU_BAD_MANEUVERS: readonly CapuBadManeuver[] = [
+  'panic_hop_scurry',
+  'branch_slip_save',
+  'nervous_pace_facepalm',
+  'frantic_fire_dash',
+]
+
+export const CAPU_GOOD_MANEUVERS: readonly CapuGoodManeuver[] = [
+  'victory_vine_vault',
+  'hero_double_swing_salute',
+  'swag_moonwalk_hop',
+  'tail_trapeze_flourish',
 ]
 
 export const CAPU_VIGNETTES: readonly CapuVignette[] = [
@@ -189,6 +228,57 @@ export const CAPU_VIGNETTES: readonly CapuVignette[] = [
   'coffee_bean_toss',
   'none_breeze_dapple',
 ]
+
+export const CAPU_BAD_VIGNETTES: readonly CapuVignette[] = [
+  'prod_fire_extinguish',
+  'sweat_panic_drops',
+  'stack_overflow_pile',
+  'context_broom_sweep',
+  'git_branch_rebase',
+  'bug_squash',
+  'hotfix_spark',
+]
+
+export const CAPU_GOOD_VIGNETTES: readonly CapuVignette[] = [
+  'ship_rocket_launch',
+  'golden_trophy_hoist',
+  'confetti_burst_ship',
+  'lgtm_stamp',
+  'paper_plane_deploy',
+  'cache_crystal_snatch',
+  'lofi_headphones',
+  'mini_laptop_ship',
+  'espresso_sip',
+]
+
+/**
+ * Score-tier resolver driving Capu's mood, maneuvers, face, and vignettes:
+ * - 'bad'  : overallScore < 55 (or efficiencyScore < 50 when overallScore absent) OR threadStatus === 'polluted' OR alert
+ * - 'good' : overallScore >= 80 OR celebratory (when not in 'bad' state)
+ * - 'okay' : normal everyday range (55..79 or no score data yet)
+ */
+export function resolveCapuTier(opts?: CapuMoodOpts): CapuScoreTier {
+  if (!opts) return 'okay'
+  const status = typeof opts.threadStatus === 'string' ? opts.threadStatus.trim().toLowerCase() : ''
+  const score =
+    typeof opts.overallScore === 'number' && Number.isFinite(opts.overallScore)
+      ? opts.overallScore
+      : null
+  const eff =
+    typeof opts.efficiencyScore === 'number' && Number.isFinite(opts.efficiencyScore)
+      ? opts.efficiencyScore
+      : null
+  const waste =
+    typeof opts.wastePct === 'number' && Number.isFinite(opts.wastePct) ? opts.wastePct : null
+
+  if (Boolean(opts.alert) || status === 'polluted') return 'bad'
+  if (score !== null && score < 55) return 'bad'
+  if (score === null && eff !== null && eff < 50) return 'bad'
+  if (score === null && eff === null && waste !== null && waste >= 35) return 'bad'
+
+  if (Boolean(opts.celebratory) || (score !== null && score >= 80)) return 'good'
+  return 'okay'
+}
 
 // 12 patrol edges * 49 de-correlated (maneuver x stance) pairs * 19 vignettes = 11,172 unique scenes!
 export const CAPU_VARIETY_PERIOD =

@@ -280,13 +280,15 @@ export const register: Register = on => {
         celebratory: (b.overallScore ?? 0) >= 80,
         threadStatus: b.threadStatus,
         overallScore: b.overallScore,
+        efficiencyScore: b.efficiencyScore,
         kvCacheHitPct: b.kvCacheHitPct,
+        wastePct: b.wastePct,
         domainGaps: b.domainGaps,
       }
       capuRail = (
         <Svg
           source={buildCapuRailSvg(b.capuSpot, b.capuPrevSpot, b.capuTick, isOff, 720, capuOpts)}
-          alt={capuAltText(b.capuSpot, isOff, b.capuTick)}
+          alt={capuAltText(b.capuSpot, isOff, b.capuTick, capuOpts)}
         />
       )
     }

@@ -778,7 +778,7 @@ def distill_output(
 def _load_or_create_hmac_key(key_dir: Path) -> bytes:
     key_path = key_dir / "receipt_hmac.key"
     if key_path.is_file():
-        data = key_path.read_bytes().strip()
+        data = key_path.read_bytes()
         if data:
             return data
     raw = secrets.token_bytes(32)
