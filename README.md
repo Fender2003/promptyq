@@ -70,6 +70,21 @@ Or download and run with options:
 .\install.ps1 -Uninstall
 ```
 
+### Claude Desktop & Claude Code Plugin (Optional · Live AbovePrompt Bar + Capu)
+
+Install alongside the CLI so Craft, Efficiency, 5 Core Habits, and score-reactive Capu render directly above your Claude prompt:
+
+```bash
+claude plugin marketplace add Fender2003/promptyq && claude plugin install promptyq@promptyq
+```
+
+Or run inside Claude chat (then restart Claude Desktop to load):
+
+```text
+/plugin marketplace add Fender2003/promptyq
+/plugin install promptyq@promptyq
+```
+
 ---
 
 ## Agent → Session Selector & Multi-Agent Support (macOS & Windows)
@@ -114,6 +129,12 @@ pq bar off        # Hide statusLine cleanly
 ```
 
 Or install PromptyQ directly as a native Claude Desktop & Claude Code plugin for the **AbovePrompt Band**, `/pq`, `/pq-bar`, and `/pq-audit`:
+
+```bash
+claude plugin marketplace add Fender2003/promptyq && claude plugin install promptyq@promptyq
+```
+
+Or inside Claude chat:
 
 ```text
 /plugin marketplace add Fender2003/promptyq
