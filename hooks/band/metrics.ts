@@ -174,6 +174,76 @@ export function resolveProjectFromRegistry(rawJson: string, cwd: string): Projec
 }
 
 /**
+ * Resolve the active session project preferring `cwd` when `cwd` matches a non-scratch
+ * workspace in `projects.json` (so a parent folder containing a nested git repo is not
+ * hijacked by the child repo even when paused/disabled), while letting `/tmp` worktrees
+ * resolve to their real registered `repoRoot` rather than `general-scratch`.
+ */
+export function resolveSessionProject(
+  rawJson: string,
+  cwd: string,
+  repoRoot?: string | null,
+): { entry: ProjectEntry | null; root: string } {
+  const cleanCwd = (cwd || '').trim()
+  const cleanRepo = (repoRoot || '').trim()
+  const cwdEntry = cleanCwd ? resolveProjectFromRegistry(rawJson, cleanCwd) : null
+  const repoEntry = cleanRepo ? resolveProjectFromRegistry(rawJson, cleanRepo) : null
+
+  const normCwd = normPath(cleanCwd).toLowerCase()
+  const normRepo = normPath(cleanRepo).toLowerCase()
+  const repoIsNestedInsideCwd =
+    normCwd !== '' && normRepo !== '' && normRepo !== normCwd && normRepo.startsWith(`${normCwd}/`)
+
+  const cwdIsScratch = cwdEntry?.id === 'general-scratch'
+  const repoIsReal = repoEntry !== null && repoEntry.id !== 'general-scratch'
+
+  // 1. Real (non-scratch) workspace matching `cwd`:
+  //    - Always wins when enabled.
+  //    - Also wins when disabled if `repoRoot` is strictly nested *inside* `cwd`
+  //      (child git repo inside a disabled parent workspace must not hijack the parent).
+  if (cwdEntry && !cwdIsScratch && (cwdEntry.enabled || repoIsNestedInsideCwd)) {
+    return { entry: cwdEntry, root: cwdEntry.path || cleanCwd }
+  }
+  // 2. Real registered `repoRoot` (handles subfolders, symlinks, and `/tmp` worktrees
+  //    even when `general-scratch` is enabled).
+  if (repoIsReal && repoEntry.enabled) {
+    return { entry: repoEntry, root: repoEntry.path || cleanRepo }
+  }
+  // 3. Fall back to `cwdEntry` (including enabled `general-scratch` when no real repo matched).
+  if (cwdEntry?.enabled) {
+    return { entry: cwdEntry, root: cwdEntry.path || cleanCwd }
+  }
+  if (cwdEntry && !cwdIsScratch) {
+    return { entry: cwdEntry, root: cwdEntry.path || cleanCwd }
+  }
+  if (repoIsReal) {
+    return { entry: repoEntry, root: repoEntry.path || cleanRepo }
+  }
+  if (cwdEntry) {
+    return { entry: cwdEntry, root: cwdEntry.path || cleanCwd }
+  }
+  if (repoEntry) {
+    return { entry: repoEntry, root: repoEntry.path || cleanRepo }
+  }
+  return { entry: null, root: cleanRepo || cleanCwd }
+}
+
+/**
+ * Read ONLY an explicit numeric `updated_at` timestamp from a local score_cache JSON file.
+ * Returns `null` when absent or malformed so render-time cache sync never triggers spuriously.
+ */
+export function extractCacheUpdatedAt(rawJson: string): number | null {
+  if (!rawJson.trim()) return null
+  try {
+    const parsed = JSON.parse(rawJson)
+    if (!parsed || typeof parsed !== 'object') return null
+    return optFloat((parsed as Record<string, unknown>).updated_at)
+  } catch {
+    return null
+  }
+}
+
+/**
  * Parse either `~/.promptyq/score_cache/<project_id>.json` OR full `pq score --json` output
  * into a normalized partial `PromptyQBandState`.
  */
@@ -262,7 +332,7 @@ export function parseScorePayload(rawJson: string): Partial<PromptyQBandState> |
 
   const projectName = cleanText(proj.name || root.project_name, 64)
   const projectId = cleanText(proj.id || root.project_id, 64)
-  const updatedAt = optFloat(root.updated_at) ?? Math.floor(Date.now() / 1000)
+  const updatedAt = optFloat(root.updated_at) ?? Date.now() / 1000
 
   const hasData =
     overallScore !== null ||

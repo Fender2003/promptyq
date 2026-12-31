@@ -1,4 +1,4 @@
-# PromptyQ Documentation (`promptyq-client` v3.4.1)
+# PromptyQ Documentation (`promptyq-client` v3.4.2)
 
 > **Live Web Docs & Interactive Reference:** [https://v3.92-5-14-65.sslip.io/docs](https://v3.92-5-14-65.sslip.io/docs)
 
