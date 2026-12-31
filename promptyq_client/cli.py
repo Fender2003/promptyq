@@ -2107,14 +2107,40 @@ def _cmd_score(args: argparse.Namespace, st: _Style) -> int:
     if not project_id:
         target_dir = str(Path(args.project_dir or os.getcwd()).expanduser().resolve())
         git_root, _, _ = _git_scope(target_dir)
-        proj = project_identity(target_dir)
+        proj = resolve_project_fast(target_dir, home_dir=home_dir)
         if git_root or is_project_enabled(proj["id"], cwd=target_dir, home_dir=home_dir):
             project_id = proj["id"]
 
+    if getattr(args, "flush", False):
+        try:
+            # Omit `token` here so `flush_spool` resolves config/env token dynamically and
+            # preserves HTTP 401 anonymous-token auto-refresh when the stored token is stale.
+            tail_kwargs: Dict[str, Any] = {
+                "flush": True,
+                "endpoint": server_url,
+                "only_enabled_projects": True,
+                "project_id_filter": project_id or None,
+                "home_dir": home_dir,
+                "since_days": 1.0,
+                "timeout": 4.0,
+                "max_flush_seconds": 6.0,
+            }
+            if home_dir is not None:
+                base_pq = home_dir if home_dir.name == ".promptyq" else (home_dir / ".promptyq")
+                tail_kwargs["offset_db"] = TailerOffsetDB(base_pq / "tailer_offsets.sqlite3")
+                tail_kwargs["spool"] = SpoolDB(base_pq / "spool.sqlite3")
+            tail_once(**tail_kwargs)
+            token = resolve_token(load_config())
+        except Exception:
+            pass
+
+    session_id = (getattr(args, "session", None) or "").strip()
     days = max(1, min(90, int(args.days or 14)))
     params: Dict[str, Any] = {"days": days}
     if project_id:
         params["project_id"] = project_id
+    if session_id:
+        params["session_id"] = session_id
     url = f"{server_url}/api/v3/me/mini?{urlencode(params)}"
 
     status, data, err = _http_get_json(url, timeout=6.0, token=token or None)
@@ -2161,7 +2187,7 @@ def _cmd_score(args: argparse.Namespace, st: _Style) -> int:
     cache_pid = project_id
     if not cache_pid and isinstance(data.get("project"), dict):
         cache_pid = str(data["project"].get("id") or "").strip()
-    if cache_pid:
+    if cache_pid and not session_id:
         try:
             _save_score_cache(cache_pid, data, home_dir=home_dir)
         except Exception:
@@ -3639,7 +3665,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_sc.add_argument("--project", "-p", default=None, help="Project ID (default: current git repo or active project).")
     p_sc.add_argument("--project-dir", default=None, help="Directory to resolve git project identity from.")
+    p_sc.add_argument("--session", default=None, help="Optional session ID to scope scores to a single session.")
     p_sc.add_argument("--days", type=int, default=14, help="Rolling evaluation window in days (1-90, default: 14).")
+    p_sc.add_argument(
+        "--flush",
+        action="store_true",
+        help="Incrementally tail and flush recent transcript/spool events before fetching scores.",
+    )
     p_sc.add_argument("--server", default=None, help="Override server URL.")
     p_sc.add_argument("--home-dir", default=None, help="Override home directory.")
     p_sc.add_argument(

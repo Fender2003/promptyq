@@ -32,6 +32,7 @@ import {
   baseName,
   buildBandCols,
   buildBandSvg,
+  extractCacheUpdatedAt,
   healthDisplay,
   healthTone,
   isScratchWorkspacePath,
@@ -39,6 +40,7 @@ import {
   normalizeMode,
   parseScorePayload,
   resolveProjectFromRegistry,
+  resolveSessionProject,
 } from '../hooks/band/metrics'
 
 describe('PromptyQ AbovePrompt Band helpers', () => {
@@ -771,5 +773,162 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
 
   test('Capu good maneuvers keep smooth head/hand continuity and full 112px viewport bounds across all 49 stance pairs on high branch arch', () => {
     assertTierKinematics(CAPU_GOOD_MANEUVERS, true)
+  })
+
+  test('resolveSessionProject prefers enabled cwd parent workspace over nested git repo root', () => {
+    const reg = JSON.stringify({
+      projects: {
+        parent: { id: 'p-quantum', name: 'quantum', path: '/Users/dhruv/quantum', enabled: true },
+        nested: {
+          id: 'p-nested',
+          name: 'hc_lab_quantum_2',
+          path: '/Users/dhruv/quantum/hc_lab_quantum_2',
+          enabled: true,
+        },
+        gitrepo: { id: 'p-pq', name: 'promptIQ_3.0', path: '/Users/dhruv/promptIQ_3.0', enabled: true },
+      },
+    })
+
+    // Case 1: Parent workspace opened in Claude (`cwd = /Users/dhruv/quantum`), nested git repo discovered
+    const res1 = resolveSessionProject(reg, '/Users/dhruv/quantum', '/Users/dhruv/quantum/hc_lab_quantum_2')
+    expect(res1.entry?.id).toBe('p-quantum')
+    expect(res1.root).toBe('/Users/dhruv/quantum')
+
+    // Case 2: Subfolder inside a normal git repo still resolves to the git repo
+    const res2 = resolveSessionProject(reg, '/Users/dhruv/promptIQ_3.0/promptiq/evaluation', '/Users/dhruv/promptIQ_3.0')
+    expect(res2.entry?.id).toBe('p-pq')
+    expect(res2.root).toBe('/Users/dhruv/promptIQ_3.0')
+
+    // Case 3: Worktree under /private/tmp when general-scratch is ALSO enabled still resolves to real repoRoot
+    const regWithScratch = JSON.stringify({
+      projects: {
+        'general-scratch': { id: 'general-scratch', name: 'General / Scratch', path: '', enabled: true },
+        gitrepo: { id: 'p-pq', name: 'promptIQ_3.0', path: '/Users/dhruv/promptIQ_3.0', enabled: true },
+      },
+    })
+    const res3 = resolveSessionProject(regWithScratch, '/private/tmp/wt-1', '/Users/dhruv/promptIQ_3.0')
+    expect(res3.entry?.id).toBe('p-pq')
+    expect(res3.root).toBe('/Users/dhruv/promptIQ_3.0')
+
+    // Case 4: Disabled parent workspace with enabled nested child git repo stays disabled (child must not hijack parent)
+    const regDisabledParent = JSON.stringify({
+      projects: {
+        parent: { id: 'p-quantum', name: 'quantum', path: '/Users/dhruv/quantum', enabled: false },
+        nested: {
+          id: 'p-nested',
+          name: 'hc_lab_quantum_2',
+          path: '/Users/dhruv/quantum/hc_lab_quantum_2',
+          enabled: true,
+        },
+      },
+    })
+    const res4 = resolveSessionProject(regDisabledParent, '/Users/dhruv/quantum', '/Users/dhruv/quantum/hc_lab_quantum_2')
+    expect(res4.entry?.id).toBe('p-quantum')
+    expect(res4.entry?.enabled).toBe(false)
+
+    // extractCacheUpdatedAt reads only explicit numeric timestamps
+    expect(extractCacheUpdatedAt(JSON.stringify({ updated_at: 1798714500.5 }))).toBe(1798714500.5)
+    expect(extractCacheUpdatedAt(JSON.stringify({ overall_score: 70 }))).toBeNull()
+    expect(extractCacheUpdatedAt('{bad')).toBeNull()
+  })
+
+  test('turn.complete runs pq score --flush --json and ui.render auto-syncs fresher external score_cache without replaying Capu animation', async ($, on) => {
+    mock.store(on)
+    on('env.get', (_$, e) => ({ value: e.name === 'HOME' ? '/home/u' : undefined }))
+    on('session.cwd', () => ({ value: '/Users/dhruv/quantum' }))
+    on('session.repo', () => ({ value: { root: '/Users/dhruv/quantum/hc_lab_quantum_2' } }) as never)
+    on('session.id', () => ({ value: 's-sync' }))
+    on('fs.exists', () => ({ value: false }) as never)
+    on('ui.render', () => ({ type: 'Text', children: [''] }) as never)
+
+    let cachePayload = {
+      project_name: 'quantum',
+      overall_score: 64,
+      efficiency_score: 84,
+      kv_cache_hit_pct: null as number | null,
+      waste_pct: 0,
+      thread_status: 'clean',
+      categories: [{ label: 'Prompt Clarity', score: 56 }],
+      mastery: { assisted_pct: 64, indep_pct: null, survival_14d_pct: null },
+      updated_at: 1000,
+    }
+
+    const spawned: (readonly string[])[] = []
+    on('process.run', (_$, e) => {
+      spawned.push(e.argv)
+      if (e.argv.includes('--flush')) {
+        return {
+          value: {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              project: { id: 'p-quantum', name: 'quantum' },
+              coach_view: {
+                overall_score: 62,
+                efficiency_score: 74,
+                kv_cache_hit_pct: 100,
+                waste_pct: 0,
+                thread_health: { status: 'clean' },
+                categories: [{ label: 'Prompt Clarity', score: 70 }],
+              },
+              mastery: { assisted_pct: 62, indep_pct: null, survival_14d_pct: null },
+              updated_at: 1500,
+            }),
+            stderr: '',
+          },
+        } as never
+      }
+      return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
+    })
+    on('fs.read', (_$, e) => {
+      if (e.path.endsWith('projects.json')) {
+        return {
+          value: JSON.stringify({
+            projects: {
+              p1: { id: 'p-quantum', name: 'quantum', path: '/Users/dhruv/quantum', enabled: true },
+              p2: { id: 'p-nested', name: 'hc_lab_quantum_2', path: '/Users/dhruv/quantum/hc_lab_quantum_2', enabled: true },
+            },
+          }),
+        }
+      }
+      if (e.path.endsWith('/score_cache/p-quantum.json')) {
+        return { value: JSON.stringify(cachePayload) }
+      }
+      return { deny: 'missing' } as never
+    })
+    on('session.start', (_$, e) => ({ cwd: e.cwd }))
+    on('turn.complete', () => ({ text: '' }) as never)
+
+    await $.session.start({ cwd: '/Users/dhruv/quantum', surface: null } as never)
+
+    // 1. Trigger turn.complete -> must flush & fetch for parent `quantum` (NOT nested `hc_lab_quantum_2`)!
+    await $.turn.complete({
+      answer: 'Done.',
+      durationMs: 250,
+      isAborted: false,
+      turnId: 'turn-1',
+      reason: 'end_turn',
+    } as never)
+    expect(spawned.length).toBe(1)
+    expect(spawned[0]).toEqual(['pq', 'score', '--flush', '--json', '--project-dir', '/Users/dhruv/quantum'])
+
+    // 2. External refresh (e.g. PromptyQ.app) writes a newer score_cache with updated_at=2000
+    cachePayload = {
+      project_name: 'quantum',
+      overall_score: 79,
+      efficiency_score: 88,
+      kv_cache_hit_pct: 98,
+      waste_pct: 1,
+      thread_status: 'clean',
+      categories: [{ label: 'Prompt Clarity', score: 81 }],
+      mastery: { assisted_pct: 79, indep_pct: null, survival_14d_pct: null },
+      updated_at: 2000,
+    }
+    const desktopEvent = { component: 'AbovePrompt', surface: 'desktop', props: { hasSurvey: false } } as never
+    const tree = await $.ui.render(desktopEvent)
+    const renderedJson = JSON.stringify(tree)
+    expect(renderedJson).toContain('79/100')
+    expect(renderedJson).toContain('98% cache')
+    // Capu must remain calmly perched (no fill="freeze" replay on external score_cache sync)
+    expect(renderedJson).not.toContain('fill=\\"freeze\\"')
   })
 })

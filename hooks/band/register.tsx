@@ -9,12 +9,13 @@ import {
   baseName,
   buildBandCols,
   buildBandSvg,
+  extractCacheUpdatedAt,
   fmtTurns,
   healthDisplay,
   healthTone,
   normalizeMode,
   parseScorePayload,
-  resolveProjectFromRegistry,
+  resolveSessionProject,
   scoreTone,
 } from './metrics'
 
@@ -56,16 +57,24 @@ async function resolvePqBin($: EngineInterface): Promise<string> {
 }
 
 async function resolveProjectRoot($: EngineInterface): Promise<string> {
-  const repo = await $.session.repo().catch(() => null)
-  if (repo?.root) return repo.root
-  return (await $.session.cwd().catch(() => '')) || ''
+  const pqHome = await promptyqDir($)
+  const [cwd, repo, regRaw] = await Promise.all([
+    $.session.cwd().catch(() => ''),
+    $.session.repo().catch(() => null),
+    $.fs.read(`${pqHome}/projects.json`).catch(() => ''),
+  ])
+  const resolved = resolveSessionProject(regRaw, cwd || '', repo?.root)
+  return resolved.root
 }
 
 async function readLocalSnapshot($: EngineInterface, forceFetch = false): Promise<Partial<PromptyQBandState>> {
   const pqHome = await promptyqDir($)
-  const root = await resolveProjectRoot($)
-  const regRaw = await $.fs.read(`${pqHome}/projects.json`).catch(() => '')
-  const entry = resolveProjectFromRegistry(regRaw, root)
+  const [cwd, repo, regRaw] = await Promise.all([
+    $.session.cwd().catch(() => ''),
+    $.session.repo().catch(() => null),
+    $.fs.read(`${pqHome}/projects.json`).catch(() => ''),
+  ])
+  const { entry, root } = resolveSessionProject(regRaw, cwd || '', repo?.root)
 
   const projectId = entry?.id ?? ''
   const projectName = entry?.name || baseName(root) || 'project'
@@ -80,9 +89,16 @@ async function readLocalSnapshot($: EngineInterface, forceFetch = false): Promis
 
   if (enabled && forceFetch) {
     const pqBin = await resolvePqBin($)
-    const args = [pqBin, 'score', '--json']
-    if (projectPath) args.push('--project-dir', projectPath)
-    const res = await $.process.run(args).catch(() => undefined)
+    const dirArgs = projectPath ? ['--project-dir', projectPath] : []
+    // Flush recent transcript + spool events before reading scores so `turn.complete`
+    // and Refresh always observe the latest assistant usage and never show stale `cache --`.
+    let res = await $.process.run([pqBin, 'score', '--flush', '--json', ...dirArgs]).catch(() => undefined)
+    // Backwards-compatible fallback ONLY when an older `pq` binary rejects `--flush` (argparse exit 2),
+    // so offline/network failures (exit 1) never double the timeout inside `turn.complete`.
+    if (res && res.exitCode === 2 && String(res.stderr || '').includes('--flush')) {
+      await $.process.run([pqBin, 'flush']).catch(() => undefined)
+      res = await $.process.run([pqBin, 'score', '--json', ...dirArgs]).catch(() => undefined)
+    }
     if (res && res.exitCode === 0 && res.stdout.trim() !== '') {
       const liveParsed = parseScorePayload(res.stdout)
       if (liveParsed) scoreData = liveParsed
@@ -139,7 +155,7 @@ async function hydrateAndMaybeFetch(
 ): Promise<void> {
   const state = await syncBand($, false)
   if (state.enabled && !state.hasData && state.mode !== 'off') {
-    queueRefresh(async () => {
+    await queueRefresh(async () => {
       await syncBand($, true)
     })
   }
@@ -168,16 +184,18 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e))
 
   on('turn.complete', async ($, e, next) => {
-    // Only refresh on main-thread turns, never subagent turns, and never block the user.
+    const result = await next(e)
+    // Only refresh on main-thread turns, never subagent turns; await while `$` is live
+    // so Claude's mod runtime does not revoke `$` before flush + score fetch finishes.
     if (e.agentId === undefined) {
-      queueRefresh(async () => {
+      await queueRefresh(async () => {
         const cur = await load($)
         if (cur.mode !== 'off') {
           await syncBand($, true)
         }
       })
     }
-    return next(e)
+    return result
   }).catch(($, e, next) => next(e))
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
@@ -185,7 +203,28 @@ export const register: Register = on => {
     // Coexist cleanly with other AbovePrompt plugins by stacking above them.
     const below = await next(e).catch(() => undefined)
 
-    const b = await load($)
+    let b = await load($)
+    // Pure read-only sync with external score_cache refreshes (e.g. PromptyQ.app or `pq score`)
+    // whenever score_cache carries a newer explicit `updated_at` timestamp. Never mutate state
+    // inside `ui.render` because Claude's mod engine enforces pure drawing hooks.
+    if (b.enabled && b.mode !== 'off' && b.projectId) {
+      const pqHome = await promptyqDir($)
+      const cacheRaw = await $.fs.read(`${pqHome}/score_cache/${b.projectId}.json`).catch(() => '')
+      const cacheTs = extractCacheUpdatedAt(cacheRaw)
+      if (cacheTs !== null && cacheTs > (b.updatedAt ?? 0)) {
+        const parsedCache = parseScorePayload(cacheRaw)
+        if (parsedCache && parsedCache.hasData) {
+          const spot = b.capuSpot ?? 0
+          b = {
+            ...b,
+            ...parsedCache,
+            updatedAt: cacheTs,
+            capuSpot: spot,
+            capuPrevSpot: spot,
+          }
+        }
+      }
+    }
 
     const setMode = async (mode: BandMode) => {
       const pqBin = await resolvePqBin($)
@@ -241,8 +280,6 @@ export const register: Register = on => {
     }
 
     const refreshNow = async () => {
-      const pqBin = await resolvePqBin($)
-      await $.process.run([pqBin, 'flush']).catch(() => undefined)
       await syncBand($, true).catch(() => {})
       await update($, band, cur => {
         const prev = cur.capuSpot ?? 0

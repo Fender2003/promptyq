@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import shutil
+import sqlite3
 import struct
 import sys
 import time
@@ -30,7 +31,7 @@ from urllib.request import Request, urlopen
 
 from .git_snapshot import diff_payload, snapshot_tree
 from .pq_projects import is_project_enabled, resolve_project_fast, touch_project_activity
-from .pq_run import SpoolDB, _write_secure_bytes, promptyq_home
+from .pq_run import SpoolDB, _write_secure_bytes, default_spool_path, promptyq_home
 
 
 DEFAULT_SERVER_URL = "http://127.0.0.1:8765"
@@ -512,6 +513,92 @@ def redact_payload(value: Any, *, context_text: str = "") -> Any:
 # Deterministic Event IDs & Server Spool Flush
 # --------------------------------------------------------------------------------------
 
+_IDE_WRAPPER_TAG_RE = re.compile(
+    r"<(?:ide_opened_file|ide_selection)(?:\s[^>]*)?>.*?</(?:ide_opened_file|ide_selection)>",
+    re.S | re.I,
+)
+
+
+def _strip_ide_wrapper_tags(text: str) -> str:
+    """Strip Claude IDE XML wrapper tags so hook and tailer hash identical prompt text."""
+    if not text:
+        return ""
+    return _IDE_WRAPPER_TAG_RE.sub("", text).strip()
+
+
+def _normalize_pin_cwd(cwd: str) -> str:
+    raw = str(cwd or "").strip()
+    if not raw:
+        return ""
+    try:
+        resolved = str(Path(raw).expanduser().resolve())
+    except OSError:
+        resolved = os.path.normpath(raw)
+    return resolved.replace("\\", "/").rstrip("/")
+
+
+def _is_pin_subpath(child_cwd: str, root_cwd: str, *, home_dir: Optional[Path] = None) -> bool:
+    c = _normalize_pin_cwd(child_cwd)
+    r = _normalize_pin_cwd(root_cwd)
+    if not c or not r or r == "/":
+        return False
+    # Never pin `$HOME` itself (even under PROMPTYQ_TRACK_ALL=1) so nested repos stay distinct.
+    try:
+        eff_home = _normalize_pin_cwd(str(home_dir if home_dir is not None else Path.home()))
+    except OSError:
+        eff_home = ""
+    if eff_home and r == eff_home:
+        return False
+    return c == r or c.startswith(r + "/")
+
+
+def _lookup_pinned_session_project(
+    session_id: str,
+    cwd: str,
+    *,
+    spool: Optional[SpoolDB] = None,
+    home_dir: Optional[Path] = None,
+) -> Optional[Tuple[str, Dict[str, Any]]]:
+    """Read-only lookup of a session's pinned root project (never creates/writes spool on untracked repos)."""
+    sid = str(session_id or "").strip()
+    if not sid or not cwd:
+        return None
+    pinned: Optional[Tuple[str, Dict[str, Any]]] = None
+    if spool is not None:
+        try:
+            pinned = spool.get_session_project(sid)
+        except Exception:
+            pinned = None
+    else:
+        sp_path = default_spool_path()
+        if sp_path.exists():
+            conn: Optional[sqlite3.Connection] = None
+            try:
+                conn = sqlite3.connect(f"{sp_path.resolve().as_uri()}?mode=ro", uri=True, timeout=0.5)
+                row = conn.execute(
+                    "SELECT root_cwd, project_json FROM session_projects WHERE session_id = ?",
+                    (sid,),
+                ).fetchone()
+                if row is not None:
+                    proj_obj = json.loads(row[1])
+                    if isinstance(proj_obj, dict) and proj_obj.get("id"):
+                        pinned = (str(row[0] or ""), proj_obj)
+            except Exception:
+                pinned = None
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+    if pinned is None:
+        return None
+    root_cwd, proj_obj = pinned
+    if _is_pin_subpath(cwd, root_cwd, home_dir=home_dir):
+        return root_cwd, proj_obj
+    return None
+
+
 def make_deterministic_event_id(agent: str, canonical_parts: Dict[str, Any]) -> str:
     """Deterministic SHA-256 event ID so hook + tailer never double-count the same event."""
     blob = json.dumps(canonical_parts, sort_keys=True, separators=(",", ":"), default=str)
@@ -548,7 +635,8 @@ def make_shared_event_id(
         if turn_index is not None:
             parts["turn_index"] = int(turn_index)
         if text:
-            normalized_text = " ".join(text.split())
+            cleaned_text = _strip_ide_wrapper_tags(text)
+            normalized_text = " ".join((cleaned_text or text).split())
             parts["text_sha"] = hashlib.sha256(normalized_text.encode("utf-8")).hexdigest()[:16]
     if extra:
         for k, v in sorted(extra.items()):
@@ -1007,10 +1095,21 @@ def process_hook_event(
         or "PostToolUse"
     )
     cwd = str(_first(payload, "cwd", "workspace_root", "project_dir") or os.getcwd())
-    session_id = str(_first(payload, "session_id", "sessionId", "thread_id", "conversation_id") or f"{agent_norm}-default")
+    raw_session_id = str(_first(payload, "session_id", "sessionId", "thread_id", "conversation_id") or "").strip()
+    has_explicit_session = bool(raw_session_id)
+    session_id = raw_session_id or f"{agent_norm}-default"
     timestamp = str(_first(payload, "timestamp", "event_timestamp", "created_at") or datetime.now(timezone.utc).isoformat())
 
-    proj = resolve_project_fast(cwd, home_dir=home_dir)
+    pinned = (
+        _lookup_pinned_session_project(session_id, cwd, spool=spool, home_dir=home_dir)
+        if has_explicit_session
+        else None
+    )
+    if pinned is not None:
+        eff_proj_cwd, proj = pinned
+    else:
+        eff_proj_cwd = cwd
+        proj = resolve_project_fast(cwd, home_dir=home_dir)
     project_id = proj["id"]
 
     # Always record active workspace & agent so Mini Sidebar / HUD detect folder switches
@@ -1019,7 +1118,7 @@ def process_hook_event(
         touch_project_activity(
             project_id,
             name=str(proj.get("name") or ""),
-            path=cwd,
+            path=eff_proj_cwd,
             agent=agent_norm,
             home_dir=home_dir,
         )
@@ -1027,7 +1126,7 @@ def process_hook_event(
         _logger().warning("touch_project_activity skipped: %s", exc)
 
     # Per-project opt-in gate: exit cleanly (<2ms) without spool writes, rewrites, or blocks.
-    if not is_project_enabled(project_id, cwd=cwd, home_dir=home_dir):
+    if not is_project_enabled(project_id, cwd=eff_proj_cwd, home_dir=home_dir):
         skipped_event: Dict[str, Any] = {
             "id": f"pq:skipped:{agent_norm}:{project_id}",
             "session_id": session_id,
@@ -1049,6 +1148,13 @@ def process_hook_event(
         return skipped_event, {}
 
     store = spool or SpoolDB()
+    if has_explicit_session and pinned is None:
+        norm_root = _normalize_pin_cwd(cwd)
+        if norm_root and _is_pin_subpath(norm_root, norm_root, home_dir=home_dir):
+            try:
+                store.set_session_project(session_id, norm_root, proj)
+            except Exception:
+                pass
     cfg = load_config()
 
     is_prompt = hook_event in {"UserPromptSubmit", "BeforeAgent", "beforeSubmitPrompt"}

@@ -915,6 +915,12 @@ class SpoolDB:
                     session_id TEXT PRIMARY KEY,
                     tree TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS session_projects (
+                    session_id TEXT PRIMARY KEY,
+                    root_cwd TEXT NOT NULL,
+                    project_json TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
                 """
             )
 
@@ -1008,6 +1014,46 @@ class SpoolDB:
             ).fetchone()
             conn.execute("DELETE FROM turn_snapshots WHERE session_id = ?", (session_id,))
         return str(row["tree"]) if row else None
+
+    def get_session_project(self, session_id: str) -> Optional[Tuple[str, Dict[str, Any]]]:
+        """Return ``(root_cwd, project_dict)`` pinned for ``session_id``, or None."""
+        sid = str(session_id or "").strip()
+        if not sid:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT root_cwd, project_json FROM session_projects WHERE session_id = ?",
+                (sid,),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            proj = json.loads(row["project_json"])
+            if isinstance(proj, dict) and proj.get("id"):
+                return str(row["root_cwd"] or ""), proj
+        except Exception:
+            return None
+        return None
+
+    def set_session_project(self, session_id: str, root_cwd: str, project: Dict[str, Any]) -> None:
+        """Persist the root workspace cwd and project identity for ``session_id``."""
+        sid = str(session_id or "").strip()
+        rcwd = str(root_cwd or "").strip()
+        if not sid or not rcwd or not isinstance(project, dict) or not project.get("id"):
+            return
+        now_ms = int(time.time() * 1000)
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO session_projects(session_id, root_cwd, project_json, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    root_cwd = excluded.root_cwd,
+                    project_json = excluded.project_json,
+                    updated_at = excluded.updated_at
+                """,
+                (sid, rcwd, json.dumps(project, sort_keys=True), now_ms),
+            )
 
     def record_receipt(self, receipt: "BucketAReceipt") -> None:
         with self._connect() as conn:

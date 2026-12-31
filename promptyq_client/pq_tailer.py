@@ -852,7 +852,7 @@ def _enqueue_event(
             raw_payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
             proj = raw_payload.get("project") if isinstance(raw_payload.get("project"), dict) else {}
             pid = str(proj.get("id") or "")
-            cwd = str(raw_payload.get("cwd") or proj.get("root") or spool.current_cwd)
+            cwd = str(spool.current_cwd or raw_payload.get("cwd") or proj.get("root") or "")
             if pid and not spool.is_enabled(pid, cwd):
                 spool.skipped_untracked += 1
                 return False
@@ -1378,6 +1378,7 @@ def parse_claude_transcript(
 
     session_id = str(state.get("session_id") or default_session_id)
     cwd = str(state.get("cwd") or "")
+    session_root_cwd = str(state.get("session_root_cwd") or cwd or "")
     turn_index = int(state.get("turn_index") or 0)
     subagent_announced = bool(state.get("subagent_announced", False))
     local_cwd_cache: Dict[Tuple[str, str], Dict[str, Any]] = cwd_cache if cwd_cache is not None else {}
@@ -1402,6 +1403,8 @@ def parse_claude_transcript(
             session_id = str(rec["sessionId"])
         if rec.get("cwd"):
             cwd = str(rec["cwd"])
+            if not session_root_cwd:
+                session_root_cwd = cwd
         if rec.get("timestamp"):
             last_known_ts = _normalize_timestamp(rec.get("timestamp"), fallback=last_known_ts)
 
@@ -1495,8 +1498,60 @@ def parse_claude_transcript(
         else:
             ordered_items.append(("record", rec))
 
-    proj = _project_for_cwd(cwd, fallback_proj_name, cache=local_cwd_cache)
-    batch.current_cwd = cwd
+    def _norm_pin_path(raw_p: str) -> str:
+        s = str(raw_p or "").strip()
+        if not s:
+            return ""
+        try:
+            res = str(Path(s).expanduser().resolve())
+        except OSError:
+            res = os.path.normpath(s)
+        return res.replace("\\", "/").rstrip("/")
+
+    def _is_subpath_of(child_cwd: str, root_cwd: str) -> bool:
+        c_norm = _norm_pin_path(child_cwd)
+        r_norm = _norm_pin_path(root_cwd)
+        if not c_norm or not r_norm or r_norm == "/":
+            return False
+        return c_norm == r_norm or c_norm.startswith(r_norm + "/")
+
+    session_root_proj: Optional[Dict[str, Any]] = (
+        _project_for_cwd(session_root_cwd, fallback_proj_name, cache=local_cwd_cache)
+        if session_root_cwd
+        else None
+    )
+    eff_home_root: Optional[Path] = None
+    try:
+        eff_home_root = (Path(home_dir).expanduser().resolve() if home_dir is not None else Path.home().resolve())
+    except OSError:
+        eff_home_root = None
+    root_is_excluded = False
+    if session_root_cwd:
+        try:
+            root_is_excluded = _is_excluded_local_repo_path(
+                Path(session_root_cwd).expanduser().resolve(),
+                eff_home_root,
+            )
+        except OSError:
+            root_is_excluded = False
+    # Only pin child subdirectories (e.g. a nested git repo inside a parent workspace) when the
+    # session's initial root is NOT $HOME/scratch AND is itself tracked/enabled — so launching
+    # from `$HOME` (even with `--all-projects`) still lets child repos resolve normally.
+    session_root_pinned = bool(
+        session_root_proj
+        and session_root_cwd
+        and not root_is_excluded
+        and batch.is_enabled(session_root_proj["id"], session_root_cwd)
+    )
+
+    def _resolve_session_proj(rec_cwd: str) -> Tuple[Dict[str, Any], str]:
+        if session_root_pinned and session_root_proj is not None:
+            if not rec_cwd or _is_subpath_of(rec_cwd, session_root_cwd):
+                return session_root_proj, session_root_cwd
+        return _project_for_cwd(rec_cwd, fallback_proj_name, cache=local_cwd_cache), rec_cwd
+
+    proj, eff_cwd = _resolve_session_proj(cwd)
+    batch.current_cwd = eff_cwd
 
     # Pre-compute high-water-mark message usage for all assistant turns in ONE SQLite transaction.
     usage_results: Dict[str, Tuple[Dict[str, int], Dict[str, int], bool]] = {}
@@ -1504,8 +1559,8 @@ def parse_claude_transcript(
         with offset_db.batch_connection() as oconn:
             for mid_k, entry_k in coalesced_assistant.items():
                 e_cwd = entry_k["cwd"] or cwd
-                e_proj = _project_for_cwd(e_cwd, fallback_proj_name, cache=local_cwd_cache)
-                if not batch.is_enabled(e_proj["id"], e_cwd):
+                e_proj, e_eff_cwd = _resolve_session_proj(e_cwd)
+                if not batch.is_enabled(e_proj["id"], e_eff_cwd):
                     batch.skipped_untracked += 1
                     continue
                 u_k = dict(entry_k["usage"])
@@ -1560,8 +1615,8 @@ def parse_claude_transcript(
                 rec = item
                 if rec.get("cwd"):
                     cwd = str(rec["cwd"])
-                    proj = _project_for_cwd(cwd, fallback_proj_name, cache=local_cwd_cache)
-                    batch.current_cwd = cwd
+                    proj, eff_cwd = _resolve_session_proj(cwd)
+                    batch.current_cwd = eff_cwd
                 msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
                 content = msg.get("content")
                 if isinstance(content, list):
@@ -1575,8 +1630,8 @@ def parse_claude_transcript(
                 ts = entry["timestamp"]
                 if entry["cwd"]:
                     cwd = entry["cwd"]
-                    proj = _project_for_cwd(cwd, fallback_proj_name, cache=local_cwd_cache)
-                    batch.current_cwd = cwd
+                    proj, eff_cwd = _resolve_session_proj(cwd)
+                    batch.current_cwd = eff_cwd
                 delta, merged, usage_changed = usage_results.get(mid, ({}, {}, False))
                 if usage_changed:
                     spool.record_usage(
@@ -1705,8 +1760,8 @@ def parse_claude_transcript(
             rec = item
             if rec.get("cwd"):
                 cwd = str(rec["cwd"])
-                proj = _project_for_cwd(cwd, fallback_proj_name, cache=local_cwd_cache)
-                batch.current_cwd = cwd
+                proj, eff_cwd = _resolve_session_proj(cwd)
+                batch.current_cwd = eff_cwd
             ts = _normalize_timestamp(rec.get("timestamp"), fallback=last_known_ts)
             if rec.get("timestamp"):
                 last_known_ts = ts
@@ -2107,8 +2162,8 @@ def parse_claude_transcript(
             ts = entry["timestamp"]
             if entry["cwd"]:
                 cwd = entry["cwd"]
-                proj = _project_for_cwd(cwd, fallback_proj_name, cache=local_cwd_cache)
-                batch.current_cwd = cwd
+                proj, eff_cwd = _resolve_session_proj(cwd)
+                batch.current_cwd = eff_cwd
             subagent_meta = (
                 {
                     "parent_session_id": str(entry["parent_session_id"] or session_id),
@@ -2343,6 +2398,8 @@ def parse_claude_transcript(
             preserved_state["cwd"] = clean_cwd
         elif "cwd" not in preserved_state:
             preserved_state["cwd"] = ""
+        if session_root_cwd and "session_root_cwd" not in preserved_state:
+            preserved_state["session_root_cwd"] = session_root_cwd
         if session_id and "session_id" not in preserved_state:
             preserved_state["session_id"] = session_id
         offset_db.save_checkpoint(
@@ -2357,6 +2414,8 @@ def parse_claude_transcript(
     else:
         state["session_id"] = session_id
         state["cwd"] = cwd
+        if session_root_cwd:
+            state["session_root_cwd"] = session_root_cwd
         state["project_id"] = proj["id"]
         state["turn_index"] = turn_index
         state["subagent_announced"] = subagent_announced
