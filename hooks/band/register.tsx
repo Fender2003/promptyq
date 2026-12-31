@@ -92,9 +92,12 @@ async function readLocalSnapshot($: EngineInterface, forceFetch = false): Promis
     const dirArgs = projectPath ? ['--project-dir', projectPath] : []
     // Flush recent transcript + spool events before reading scores so `turn.complete`
     // and Refresh always observe the latest assistant usage and never show stale `cache --`.
-    let res = await $.process.run([pqBin, 'score', '--flush', '--json', ...dirArgs]).catch(() => undefined)
-    // Backwards-compatible fallback ONLY when an older `pq` binary rejects `--flush` (argparse exit 2),
+    let res = await $.process.run([pqBin, 'score', '--flush', '--surface', 'claude_plugin', '--json', ...dirArgs]).catch(() => undefined)
+    // Backwards-compatible fallback ONLY when an older `pq` binary rejects `--surface` or `--flush` (argparse exit 2),
     // so offline/network failures (exit 1) never double the timeout inside `turn.complete`.
+    if (res && res.exitCode === 2 && String(res.stderr || '').includes('--surface')) {
+      res = await $.process.run([pqBin, 'score', '--flush', '--json', ...dirArgs]).catch(() => undefined)
+    }
     if (res && res.exitCode === 2 && String(res.stderr || '').includes('--flush')) {
       await $.process.run([pqBin, 'flush']).catch(() => undefined)
       res = await $.process.run([pqBin, 'score', '--json', ...dirArgs]).catch(() => undefined)

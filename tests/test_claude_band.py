@@ -1174,5 +1174,46 @@ def test_safe_command_label_pq_run_and_sessions_zero_conversation_wire_contract(
     assert slash_evs[0]["payload"]["has_args"] is True
 
 
+def test_pq_score_sends_surface_header_and_honors_telemetry_opt_out(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "surf-home"
+    home.mkdir()
+    monkeypatch.setenv("PROMPTYQ_HOME", str(home / ".promptyq"))
+    monkeypatch.setenv("PROMPTYQ_ACCESS_TOKEN", "tok-surf")
+    monkeypatch.delenv("PROMPTYQ_TELEMETRY", raising=False)
+
+    seen_headers: list[dict | None] = []
+
+    def fake_get(url: str, *, timeout: float = 3.0, token: str | None = None, extra_headers=None):
+        seen_headers.append(extra_headers)
+        return 200, {"has_data": False, "project": {"id": "p1", "name": "demo"}, "coach_view": {}}, None
+
+    monkeypatch.setattr(cli, "_http_get_json", fake_get)
+
+    rc1 = cli.main(["score", "--surface", "claude_plugin", "--server", "https://v3.example.com", "--home-dir", str(home), "--json"])
+    assert rc1 == 0
+    capsys.readouterr()
+    assert seen_headers[-1] == {"X-PromptyQ-Surface": "claude_plugin"}
+
+    monkeypatch.setenv("PROMPTYQ_TELEMETRY", "0")
+    rc2 = cli.main(["score", "--surface", "claude_plugin", "--server", "https://v3.example.com", "--home-dir", str(home), "--json"])
+    assert rc2 == 0
+    capsys.readouterr()
+    assert seen_headers[-1] is None
+
+    # Config-file opt-out (`telemetry: false`) also suppresses X-PromptyQ-Surface
+    from promptyq_client.pq_hooks import save_config
+    monkeypatch.delenv("PROMPTYQ_TELEMETRY", raising=False)
+    save_config({"telemetry": False}, path=home / ".promptyq" / "config.json")
+    rc3 = cli.main(["score", "--surface", "claude_plugin", "--server", "https://v3.example.com", "--home-dir", str(home), "--json"])
+    assert rc3 == 0
+    capsys.readouterr()
+    assert seen_headers[-1] is None
+
+
+
 
 
