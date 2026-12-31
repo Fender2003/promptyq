@@ -359,6 +359,47 @@ def _http_post_json(
         return 0, None, str(exc)
 
 
+def _http_delete_json(
+    url: str,
+    *,
+    timeout: float = 8.0,
+    token: Optional[str] = None,
+    extra_headers: Optional[Dict[str, str]] = None,
+) -> Tuple[int, Optional[Dict[str, Any]], Optional[str]]:
+    """Perform a safe HTTPS-or-loopback DELETE and parse a JSON object response."""
+    if not is_safe_endpoint(url):
+        return 0, None, f"refusing insecure remote HTTP URL '{url}' (use https:// or localhost)"
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": f"promptyq-client/{__version__}",
+    }
+    if not is_telemetry_enabled():
+        headers["DNT"] = "1"
+    if extra_headers:
+        headers.update(extra_headers)
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = Request(url, headers=headers, method="DELETE")
+    try:
+        with urlopen(req, timeout=timeout) as resp:
+            status = int(getattr(resp, "status", 200))
+            body = resp.read().decode("utf-8", errors="replace")
+            if not body.strip():
+                return status, {}, None
+            try:
+                parsed = json.loads(body)
+                return status, parsed if isinstance(parsed, dict) else {"data": parsed}, None
+            except json.JSONDecodeError:
+                return status, {"raw": body[:200]}, None
+    except HTTPError as exc:
+        return int(exc.code), None, f"HTTP {exc.code}"
+    except URLError as exc:
+        reason = getattr(exc, "reason", exc)
+        return 0, None, str(reason)
+    except (OSError, TimeoutError) as exc:
+        return 0, None, str(exc)
+
+
 def is_telemetry_enabled(cfg: Optional[Dict[str, Any]] = None) -> bool:
     """Return False if opted out via PROMPTYQ_TELEMETRY=0 or ~/.promptyq/config.json telemetry=false."""
     env_val = os.environ.get("PROMPTYQ_TELEMETRY")
@@ -3384,6 +3425,159 @@ def _cmd_telemetry(args: argparse.Namespace, st: _Style) -> int:
     return 0
 
 
+def _cmd_purge(args: argparse.Namespace, st: _Style) -> int:
+    """Self-service deletion of local and/or remote PromptyQ telemetry data."""
+    home_dir = Path(args.home_dir).expanduser() if getattr(args, "home_dir", None) else None
+    remote_only = bool(getattr(args, "remote_only", False))
+    explicit_local = bool(getattr(args, "local", False))
+    explicit_remote = bool(getattr(args, "remote", False))
+    delete_account = bool(getattr(args, "delete_account", False))
+
+    if remote_only and explicit_local:
+        msg = "--local and --remote-only cannot be used together."
+        if args.json:
+            print(json.dumps({"ok": False, "error": msg}, indent=2, sort_keys=True))
+        else:
+            print(st.red(f"error: {msg}"), file=sys.stderr)
+        return 2
+
+    do_remote = explicit_remote or remote_only
+    do_local = False if remote_only else True
+
+    project_id = (getattr(args, "project", None) or "").strip()
+    if not project_id and getattr(args, "project_dir", None):
+        target_dir = str(Path(args.project_dir).expanduser().resolve())
+        proj = resolve_project_fast(target_dir, home_dir=home_dir)
+        project_id = str(proj.get("id") or "").strip()
+
+    if project_id and not _SAFE_PROJECT_ID_RE.fullmatch(project_id):
+        msg = f"invalid project ID '{project_id}'."
+        if args.json:
+            print(json.dumps({"ok": False, "error": msg}, indent=2, sort_keys=True))
+        else:
+            print(st.red(f"error: {msg}"), file=sys.stderr)
+        return 2
+
+    if delete_account and not do_remote:
+        msg = "--delete-account requires --remote or --remote-only."
+        if args.json:
+            print(json.dumps({"ok": False, "error": msg}, indent=2, sort_keys=True))
+        else:
+            print(st.red(f"error: {msg}"), file=sys.stderr)
+        return 2
+
+    if delete_account and project_id:
+        msg = "--delete-account cannot be combined with --project or --project-dir."
+        if args.json:
+            print(json.dumps({"ok": False, "error": msg}, indent=2, sort_keys=True))
+        else:
+            print(st.red(f"error: {msg}"), file=sys.stderr)
+        return 2
+
+    result: Dict[str, Any] = {
+        "ok": True,
+        "project_id": project_id or None,
+        "remote": None,
+        "local": None,
+    }
+
+    cfg_file = _config_path_for_home(home_dir) or config_path()
+    if do_remote:
+        cfg = load_config(path=cfg_file)
+        server_url = (args.server or "").strip().rstrip("/") if getattr(args, "server", None) else resolve_server_url(cfg)
+        if not is_safe_endpoint(server_url):
+            msg = f"refusing insecure remote HTTP URL '{server_url}'. Use https:// or http://127.0.0.1."
+            if args.json:
+                print(json.dumps({"ok": False, "error": msg}, indent=2, sort_keys=True))
+            else:
+                print(st.red(f"error: {msg}"), file=sys.stderr)
+            return 2
+        token = resolve_token(cfg)
+        if not token and not _is_loopback_url(server_url):
+            msg = "no access token configured; cannot delete remote server data."
+            if args.json:
+                print(json.dumps({"ok": False, "error": msg}, indent=2, sort_keys=True))
+            else:
+                print(st.red(f"error: {msg}"), file=sys.stderr)
+            return 1
+        if project_id:
+            url = f"{server_url}/api/v3/me/projects/{quote(project_id, safe='')}"
+        else:
+            qs = "?delete_account=true" if delete_account else ""
+            url = f"{server_url}/api/v3/me/data{qs}"
+        status, data, err = _http_delete_json(url, timeout=10.0, token=token or None)
+        if err is not None or not (200 <= status < 300):
+            err_msg = err or f"HTTP {status}"
+            result["ok"] = False
+            result["remote"] = {"ok": False, "status": status, "error": err_msg, "url": url}
+            if args.json:
+                print(json.dumps(result, indent=2, sort_keys=True))
+            else:
+                print(st.red(f"error: remote purge failed ({err_msg})"), file=sys.stderr)
+            return 1
+        result["remote"] = {"ok": True, "status": status, **(data or {})}
+        if delete_account and cfg_file.is_file():
+            try:
+                for cred_key in ("api_token", "token", "user_id", "anonymous_user_id"):
+                    cfg.pop(cred_key, None)
+                save_config(cfg, path=cfg_file)
+            except Exception:
+                pass
+
+    if do_local:
+        base_pq = (
+            (home_dir if home_dir.name == ".promptyq" else (home_dir / ".promptyq"))
+            if home_dir is not None
+            else promptyq_home()
+        )
+        local_info: Dict[str, Any] = {
+            "cleared_spool_events": 0,
+            "removed_cache_files": 0,
+            "preserved_offsets": True,
+        }
+        spool_path = base_pq / "spool.sqlite3"
+        if spool_path.is_file():
+            try:
+                sp = SpoolDB(spool_path)
+                if project_id:
+                    local_info["cleared_spool_events"] = sp.delete_events_for_project(project_id)
+                else:
+                    local_info["cleared_spool_events"] = sp.clear_pending_events()
+            except Exception:
+                pass
+        cache_dir = _score_cache_dir(home_dir)
+        if project_id:
+            cp = _score_cache_path(project_id, home_dir=home_dir)
+            if cp is not None and cp.is_file():
+                try:
+                    cp.unlink()
+                    local_info["removed_cache_files"] = 1
+                except OSError:
+                    pass
+        elif cache_dir.is_dir():
+            removed = 0
+            for fp in cache_dir.glob("*.json"):
+                try:
+                    fp.unlink()
+                    removed += 1
+                except OSError:
+                    pass
+            local_info["removed_cache_files"] = removed
+        # Keep tailer_offsets.sqlite3 EOF bookmarks intact so background tailing never re-uploads purged history.
+        result["local"] = local_info
+
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+
+    if do_remote:
+        scope = f"project {project_id}" if project_id else "all server data"
+        print(f"{st.green('✓')} Deleted {scope} from remote server.")
+    if do_local:
+        print(f"{st.green('✓')} Cleared local PromptyQ cache/spool data.")
+    return 0
+
+
 def _cmd_doctor(args: argparse.Namespace, st: _Style) -> int:
     home_dir = Path(args.home_dir).expanduser() if args.home_dir else None
     cfg_file = config_path()
@@ -3744,6 +3938,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_tel.add_argument("telemetry_action", nargs="?", default="status", choices=("on", "off", "status"))
     p_tel.add_argument("--json", action="store_true", help="Emit JSON output.")
     p_tel.set_defaults(handler=_cmd_telemetry)
+
+    # pq purge
+    p_prg = sub.add_parser(
+        "purge",
+        help="Delete local caches/spool and/or permanently delete your remote server data (`--remote`).",
+    )
+    p_prg.add_argument("--remote", action="store_true", help="Permanently delete your data from the remote PromptyQ server.")
+    prg_scope = p_prg.add_mutually_exclusive_group()
+    prg_scope.add_argument("--local", action="store_true", help="Clear local spool and score cache.")
+    prg_scope.add_argument("--remote-only", action="store_true", help="Delete remote server data without clearing local files.")
+    p_prg.add_argument("--project", "-p", default=None, help="Limit deletion to a single project ID.")
+    p_prg.add_argument("--project-dir", default=None, help="Limit deletion to the project at this directory.")
+    p_prg.add_argument("--delete-account", action="store_true", help="With --remote/--remote-only (all data), also delete the account and tokens.")
+    p_prg.add_argument("--server", default=None, help="Override server URL.")
+    p_prg.add_argument("--home-dir", default=None, help="Override home directory.")
+    p_prg.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_prg.set_defaults(handler=_cmd_purge)
 
     # pq doctor
     p_doc = sub.add_parser("doctor", help="Run local diagnostics (hooks, server, spool, git identity).")

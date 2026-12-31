@@ -37,6 +37,7 @@ from urllib.request import Request, urlopen
 
 from .git_snapshot import project_identity
 from .pq_hooks import (
+    build_prompt_wire_fields,
     flush_spool,
     is_safe_endpoint,
     load_config,
@@ -45,6 +46,9 @@ from .pq_hooks import (
     resolve_server_url,
     resolve_token,
     resolve_user_id,
+    safe_command_label,
+    summarize_assistant_text,
+    summarize_tool_output,
 )
 from .pq_projects import (
     load_projects_registry,
@@ -1528,7 +1532,6 @@ def extract_t3code_session_events(
                 turn_index += 1
                 if rid:
                     run_to_turn[rid] = turn_index
-                redacted = redact_sensitive_text(text)
                 events.append({
                     "id": make_shared_event_id("t3code", session_id, "prompt_submitted", extra={"msg": str(m["message_id"])}),
                     "session_id": session_id,
@@ -1542,9 +1545,7 @@ def extract_t3code_session_events(
                         "source": "tailer",
                         "cwd": ws_root,
                         "project": proj,
-                        "prompt": redacted,
-                        "text": redacted,
-                        "thread_title": meta["title"],
+                        **build_prompt_wire_fields(text),
                     },
                 })
             elif role == "assistant":
@@ -1564,7 +1565,7 @@ def extract_t3code_session_events(
                             "cwd": ws_root,
                             "project": proj,
                             "response_length": len(text),
-                            "text_preview": redact_sensitive_text(text[:240]),
+                            "response_stats": summarize_assistant_text(text),
                         },
                     })
 
@@ -1592,11 +1593,17 @@ def extract_t3code_session_events(
                     pass
 
             if itype == "command_execution":
-                cmd = redact_sensitive_text(str(pobj.get("input") or ""))
+                cmd = str(pobj.get("input") or "")
                 exit_code = pobj.get("exitCode")
                 exit_int = int(exit_code) if isinstance(exit_code, int) else (0 if str(it["status"]) == "completed" else None)
-                out_preview = redact_sensitive_text(str(pobj.get("output") or "")[:400])
-                ev_type = "test_run" if _is_test_command(cmd) else "command_completed"
+                is_test = _is_test_command(cmd)
+                ev_type = "test_run" if is_test else "command_completed"
+                out_summary = summarize_tool_output(
+                    str(pobj.get("output") or ""),
+                    is_error=bool(exit_int not in (None, 0)),
+                    exit_code=exit_int,
+                    is_test=is_test,
+                )
                 events.append({
                     "id": make_shared_event_id("t3code", session_id, ev_type, extra={"item": iid}),
                     "session_id": session_id,
@@ -1611,10 +1618,11 @@ def extract_t3code_session_events(
                         "cwd": ws_root,
                         "project": proj,
                         "tool_name": "run_command",
-                        "command": cmd,
+                        "is_test_command": is_test,
+                        "command": safe_command_label(cmd),
                         "exit_code": exit_int,
-                        "passed": exit_int == 0 if exit_int is not None else None,
-                        "output_preview": out_preview,
+                        "passed": exit_int == 0 if exit_int is not None else out_summary.get("passed"),
+                        **out_summary,
                     },
                 })
             elif itype == "file_change":
@@ -1748,7 +1756,6 @@ def extract_antigravity_session_events(
             turn_index += 1
             if not first_prompt:
                 first_prompt = prompt_txt
-            redacted = redact_sensitive_text(prompt_txt)
             events.append({
                 "id": make_shared_event_id("antigravity", session_id, "prompt_submitted", extra={"step": rec.get("step_index", idx)}),
                 "session_id": session_id,
@@ -1762,8 +1769,7 @@ def extract_antigravity_session_events(
                     "source": "tailer",
                     "cwd": cwd,
                     "project": proj,
-                    "prompt": redacted,
-                    "text": redacted,
+                    **build_prompt_wire_fields(prompt_txt),
                 },
             })
         elif rtype == "PLANNER_RESPONSE":
@@ -1823,9 +1829,17 @@ def extract_antigravity_session_events(
                         })
         elif rtype == "GENERIC" and "exit_code" in rec:
             exit_code = rec.get("exit_code")
-            cmd = redact_sensitive_text(pending_cmd or "")
+            cmd = pending_cmd or ""
             pending_cmd = None
-            ev_type = "test_run" if _is_test_command(cmd) else "command_completed"
+            is_test = _is_test_command(cmd)
+            ev_type = "test_run" if is_test else "command_completed"
+            exit_int = int(exit_code) if isinstance(exit_code, int) else None
+            out_summary = summarize_tool_output(
+                str(rec.get("content") or ""),
+                is_error=bool(exit_int not in (None, 0)),
+                exit_code=exit_int,
+                is_test=is_test,
+            )
             events.append({
                 "id": make_shared_event_id("antigravity", session_id, ev_type, extra={"step": rec.get("step_index", idx)}),
                 "session_id": session_id,
@@ -1840,10 +1854,11 @@ def extract_antigravity_session_events(
                     "cwd": cwd,
                     "project": proj,
                     "tool_name": "run_command",
-                    "command": cmd,
-                    "exit_code": int(exit_code) if isinstance(exit_code, int) else None,
-                    "passed": exit_code == 0 if isinstance(exit_code, int) else None,
-                    "output_preview": redact_sensitive_text(str(rec.get("content") or "")[:360]),
+                    "is_test_command": is_test,
+                    "command": safe_command_label(cmd),
+                    "exit_code": exit_int,
+                    "passed": exit_int == 0 if exit_int is not None else out_summary.get("passed"),
+                    **out_summary,
                 },
             })
 
@@ -1915,7 +1930,6 @@ def extract_cursor_session_events(
             turn_index += 1
             if not first_prompt:
                 first_prompt = cleaned
-            redacted = redact_sensitive_text(cleaned)
             events.append({
                 "id": make_shared_event_id("cursor", session_id, "prompt_submitted", extra={"line": idx}),
                 "session_id": session_id,
@@ -1929,8 +1943,7 @@ def extract_cursor_session_events(
                     "source": "tailer",
                     "cwd": cwd,
                     "project": proj,
-                    "prompt": redacted,
-                    "text": redacted,
+                    **build_prompt_wire_fields(cleaned),
                 },
             })
         elif role == "assistant":
@@ -1968,8 +1981,9 @@ def extract_cursor_session_events(
                                 },
                             })
                     elif tlow in _SHELL_TOOL_NAMES:
-                        cmd = redact_sensitive_text(str(inp.get("command") or inp.get("cmd") or ""))
-                        ev_type = "test_run" if _is_test_command(cmd) else "command_completed"
+                        cmd = str(inp.get("command") or inp.get("cmd") or "")
+                        is_test = _is_test_command(cmd)
+                        ev_type = "test_run" if is_test else "command_completed"
                         events.append({
                             "id": make_shared_event_id("cursor", session_id, ev_type, extra={"l": idx, "b": b_idx}),
                             "session_id": session_id,
@@ -1984,7 +1998,8 @@ def extract_cursor_session_events(
                                 "cwd": cwd,
                                 "project": proj,
                                 "tool_name": tname,
-                                "command": cmd,
+                                "is_test_command": is_test,
+                                "command": safe_command_label(cmd),
                             },
                         })
                     else:
@@ -2020,7 +2035,7 @@ def extract_cursor_session_events(
                         "cwd": cwd,
                         "project": proj,
                         "response_length": len(joined_resp),
-                        "text_preview": redact_sensitive_text(joined_resp[:240]),
+                        "response_stats": summarize_assistant_text(joined_resp),
                     },
                 })
 
@@ -2085,7 +2100,6 @@ def extract_grok_session_events(
             turn_index += 1
             if not first_prompt:
                 first_prompt = joined
-            redacted = redact_sensitive_text(joined)
             events.append({
                 "id": make_shared_event_id("grok", session_id, "prompt_submitted", extra={"u": turn_index, "i": ev_idx}),
                 "session_id": session_id,
@@ -2100,8 +2114,7 @@ def extract_grok_session_events(
                     "cwd": cwd,
                     "project": proj,
                     "model": model,
-                    "prompt": redacted,
-                    "text": redacted,
+                    **build_prompt_wire_fields(joined),
                 },
             })
 
@@ -2128,7 +2141,7 @@ def extract_grok_session_events(
                     "project": proj,
                     "model": model,
                     "response_length": len(joined),
-                    "text_preview": redact_sensitive_text(joined[:240]),
+                    "response_stats": summarize_assistant_text(joined),
                 },
             })
 
@@ -2194,8 +2207,9 @@ def extract_grok_session_events(
                             },
                         })
                 elif tlow in _SHELL_TOOL_NAMES:
-                    cmd = redact_sensitive_text(str(inp.get("command") or inp.get("cmd") or ""))
-                    ev_type = "test_run" if _is_test_command(cmd) else "command_completed"
+                    cmd = str(inp.get("command") or inp.get("cmd") or "")
+                    is_test = _is_test_command(cmd)
+                    ev_type = "test_run" if is_test else "command_completed"
                     events.append({
                         "id": make_shared_event_id("grok", session_id, ev_type, extra={"i": idx}),
                         "session_id": session_id,
@@ -2210,7 +2224,8 @@ def extract_grok_session_events(
                             "cwd": cwd,
                             "project": proj,
                             "tool_name": tname,
-                            "command": cmd,
+                            "is_test_command": is_test,
+                            "command": safe_command_label(cmd),
                         },
                     })
         _flush_user(len(lines))
@@ -2240,7 +2255,6 @@ def extract_grok_session_events(
                 turn_index += 1
                 if not first_prompt:
                     first_prompt = txt
-                redacted = redact_sensitive_text(txt)
                 events.append({
                     "id": make_shared_event_id("grok", session_id, "prompt_submitted", extra={"ch": idx}),
                     "session_id": session_id,
@@ -2255,8 +2269,7 @@ def extract_grok_session_events(
                         "cwd": cwd,
                         "project": proj,
                         "model": model,
-                        "prompt": redacted,
-                        "text": redacted,
+                        **build_prompt_wire_fields(txt),
                     },
                 })
             elif itype == "assistant":
@@ -2276,7 +2289,7 @@ def extract_grok_session_events(
                             "project": proj,
                             "model": model,
                             "response_length": len(txt),
-                            "text_preview": redact_sensitive_text(txt[:240]),
+                            "response_stats": summarize_assistant_text(txt),
                         },
                     })
 

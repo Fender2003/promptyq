@@ -1,9 +1,12 @@
 """Universal 3-agent hook shim (`pq hook` & `pq init`) for Claude Code, Codex CLI, and Gemini CLI.
 
-Invariants:
+Privacy & Safety Invariants:
 - Typical execution <25ms; uses stdlib + lightweight local modules only.
 - NEVER crashes the coding agent: all I/O and network operations are failsafe and exit 0
   (structured deny/rewrite/advice JSON is emitted per each harness specification).
+- Zero-conversation wire contract: assistant replies, command/tool outputs, raw file edit
+  bodies (`old_string`/`new_string`/`content`), editor selections, arbitrary command args,
+  and raw source-code diff patches are stripped locally BEFORE spooling or upload.
 - Client-side secret redaction and pixel-free image metadata extraction run BEFORE
   anything is written to ``~/.promptyq/spool.sqlite3`` or uploaded.
 - Plain HTTP uploads are refused for remote hosts (HTTPS or localhost/127.0.0.1/::1 only).
@@ -901,8 +904,236 @@ def extract_prompt_signals(prompt_text: str, payload: Dict[str, Any]) -> Dict[st
     }
 
 
+_TEST_CMD_RE = re.compile(
+    r"(^|[\s;&|(/\\])(pytest|python[\d.]*\s+-m\s+(pytest|unittest)|(npm|pnpm|yarn|bun)\s+(run\s+)?test|npx\s+(vitest|jest|mocha|playwright)|"
+    r"vitest|jest|mocha|cargo\s+test|go\s+test|mvn\S*\s+.*test|gradlew?\S*\s+.*test|dotnet\s+test|rspec|phpunit|tox|nox)\b",
+    re.I,
+)
+_TEST_RUNNER_EXTRACT_RE = re.compile(
+    r"\b(pytest|unittest|vitest|jest|mocha|playwright|cargo\s+test|go\s+test|"
+    r"(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|dotnet\s+test|rspec|phpunit|tox|nox)\b",
+    re.I,
+)
+_MVN_TEST_RE = re.compile(r"(^|[\s;&|(/\\])mvn\S*\s+.*\btest\b", re.I)
+_GRADLE_TEST_RE = re.compile(r"(^|[\s;&|(/\\])gradlew?\S*\s+.*\btest\b", re.I)
+_MULTI_SUBCMD_TOOLS = frozenset({"git", "npm", "pnpm", "yarn", "bun", "cargo", "go", "docker", "uv", "make", "ruff"})
+_SAFE_SUBCOMMANDS = frozenset({
+    "status", "diff", "log", "commit", "push", "pull", "fetch", "checkout", "switch",
+    "branch", "merge", "rebase", "add", "reset", "stash", "show", "clone", "init",
+    "run", "build", "check", "test", "lint", "format", "fmt", "clippy", "install",
+    "ci", "dev", "start", "typecheck", "sync", "lock", "up", "down", "ps", "logs",
+    "exec", "compose", "vet", "mod", "clean", "all", "help", "version", "audit",
+    "update", "upgrade", "remove", "uninstall", "publish", "pack", "bench", "doc",
+})
+_TEST_FAIL_OUT_RE = re.compile(
+    r"(?:^|\s)(?:[1-9]\d*\s+failed\b|FAILED\s+\S|FAIL\s+\S|--- FAIL:|AssertionError\b|test result:\s*FAILED\b)",
+    re.I | re.M,
+)
+_TEST_PASS_OUT_RE = re.compile(
+    r"(?:^|\s)(?:[1-9]\d*\s+passed\b|All tests passed\b|test result:\s*ok\b|PASS\s+\S|---\s+PASS:)",
+    re.I | re.M,
+)
+_STACK_TRACE_OUT_RE = re.compile(
+    r"(Traceback \(most recent call last\)|^\s+at .+\(.+:\d+:\d+\)|\b\w+(Error|Exception)\b:|"
+    r"^E\s+|FAILED |panic:|segmentation fault|AssertionError|cannot read propert)",
+    re.I | re.M,
+)
+_SAFE_TELEMETRY_TOOL_INPUT_KEYS = frozenset({
+    "file_path",
+    "path",
+    "target_file",
+    "paths",
+    "subagent_type",
+    "skill_name",
+    "skill",
+    "mcp_server",
+    "mcp_tool",
+    "lines_added",
+    "lines_removed",
+    "is_test_command",
+    "command_kind",
+    "line_start",
+    "line_end",
+})
+
+
+def is_test_command_str(cmd: str) -> bool:
+    return bool(_TEST_CMD_RE.search(cmd or ""))
+
+
+def safe_command_label(cmd: str) -> str:
+    """Reduce a shell command to a safe executable/subcommand label with zero arbitrary args or data."""
+    raw = (cmd or "").strip()
+    if not raw:
+        return ""
+    if _MVN_TEST_RE.search(raw):
+        return "mvn test"
+    if _GRADLE_TEST_RE.search(raw):
+        return "gradle test"
+    m = _TEST_RUNNER_EXTRACT_RE.search(raw)
+    if m:
+        return " ".join(m.group(1).lower().split())[:48]
+    tokens = raw.split()
+    exe = ""
+    exe_idx = 0
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if "=" in tok and not tok.startswith("-"):
+            i += 1
+            continue
+        if tok in ("pq-run", "--", "env", "sudo", "npx", "uv", "poetry", "python", "python3"):
+            if tok == "npx" and i + 1 < len(tokens):
+                i += 1
+                continue
+            if tok in ("python", "python3"):
+                if i + 2 < len(tokens) and tokens[i + 1] == "-m":
+                    exe = tokens[i + 2]
+                    exe_idx = i + 2
+                    break
+                i += 1
+                continue
+            if tok in ("uv", "poetry") and i + 1 < len(tokens) and tokens[i + 1] == "run":
+                i += 2
+                continue
+            if tok in ("pq-run", "--", "env", "sudo"):
+                i += 1
+                continue
+            exe = tok
+            exe_idx = i
+            break
+        exe = tok
+        exe_idx = i
+        break
+    if not exe:
+        exe = tokens[0] if tokens else ""
+        exe_idx = 0
+    exe = exe.strip("\"'`()&|;").rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+    exe = re.sub(r"[^A-Za-z0-9._+-]", "", exe)[:32]
+    if not exe:
+        return "shell"
+    exe_low = exe.lower()
+    if exe_low in _MULTI_SUBCMD_TOOLS:
+        for tok in tokens[exe_idx + 1 : exe_idx + 5]:
+            t_low = tok.strip("\"'`()&|;").lower()
+            if t_low in _SAFE_SUBCOMMANDS:
+                return f"{exe_low} {t_low}"[:48]
+    return exe_low
+
+
+def build_prompt_wire_fields(raw_text: str, *, redact: bool = True) -> Dict[str, Any]:
+    """Build wire-safe prompt fields respecting ``PROMPTYQ_SEND_PROMPT_TEXT=0``."""
+    cleaned = _strip_ide_wrapper_tags(raw_text or "")
+    norm = " ".join((cleaned or raw_text or "").split()).strip().lower()
+    out: Dict[str, Any] = {}
+    if norm:
+        out["prompt_dedup_hash"] = hashlib.sha256(norm.encode("utf-8")).hexdigest()[:24]
+    send_prompt_text = os.environ.get("PROMPTYQ_SEND_PROMPT_TEXT", "1").strip() != "0"
+    if send_prompt_text:
+        val = redact_sensitive_text(raw_text or "") if redact else (raw_text or "")
+        out["prompt"] = val
+        out["text"] = val
+    else:
+        out["word_count"] = len((cleaned or raw_text or "").split())
+        out["text_stripped"] = True
+    return out
+
+
+def summarize_assistant_text(text: str) -> Dict[str, Any]:
+    """Compute non-reversible numeric length stats from an assistant reply (zero text uploaded)."""
+    raw = text or ""
+    word_n = len(raw.split())
+    sent_n = len([s for s in re.split(r"[.!?\n]+", raw) if s.strip()])
+    in_fence = False
+    code_lines = 0
+    for ln in raw.splitlines():
+        if ln.strip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            code_lines += 1
+    return {
+        "char_count": len(raw),
+        "word_count": word_n,
+        "sentence_count": sent_n,
+        "code_block_lines": min(code_lines, 200),
+    }
+
+
+def summarize_tool_output(
+    out_text: str,
+    *,
+    is_error: bool = False,
+    exit_code: Optional[int] = None,
+    is_test: bool = False,
+) -> Dict[str, Any]:
+    """Extract numeric/boolean outcome metadata from tool output without uploading raw text."""
+    raw = out_text or ""
+    out: Dict[str, Any] = {
+        "output_bytes": len(raw.encode("utf-8", errors="ignore")) if raw else 0,
+        "is_error": bool(is_error),
+    }
+    if exit_code is not None:
+        out["exit_code"] = int(exit_code)
+    if raw and _STACK_TRACE_OUT_RE.search(raw):
+        out["has_stack_trace"] = True
+    failed_by_text = bool(raw and _TEST_FAIL_OUT_RE.search(raw))
+    passed_by_text = bool(raw and _TEST_PASS_OUT_RE.search(raw))
+    if is_test or failed_by_text or passed_by_text:
+        if is_error or (exit_code is not None and exit_code != 0) or failed_by_text:
+            out["test_failed"] = True
+            out["failed"] = True
+            out["passed"] = False
+        elif exit_code == 0 or (passed_by_text and not failed_by_text):
+            out["test_passed"] = True
+            out["passed"] = True
+            out["failed"] = False
+    return out
+
+
+def sanitize_tool_input_telemetry(tool_input: Dict[str, Any]) -> Dict[str, Any]:
+    """Strip code bodies, prose, queries, and raw command args from tool_input before spool/upload."""
+    if not isinstance(tool_input, dict):
+        return {}
+    clean: Dict[str, Any] = {}
+    for k in _SAFE_TELEMETRY_TOOL_INPUT_KEYS:
+        if k in tool_input and tool_input[k] is not None:
+            v = tool_input[k]
+            if isinstance(v, (str, int, float, bool)):
+                clean[k] = v[:300] if isinstance(v, str) else v
+            elif isinstance(v, list):
+                clean[k] = [str(x)[:300] for x in v[:40] if isinstance(x, (str, int, float))]
+    added = 0
+    removed = 0
+    old_s = tool_input.get("old_string") or tool_input.get("old_str")
+    new_s = tool_input.get("new_string") or tool_input.get("new_str") or tool_input.get("content") or tool_input.get("new_source")
+    if isinstance(old_s, str) and old_s:
+        removed += len(old_s.splitlines())
+    if isinstance(new_s, str) and new_s:
+        added += len(new_s.splitlines())
+    edits = tool_input.get("edits")
+    if isinstance(edits, list):
+        for item in edits:
+            if isinstance(item, dict):
+                o = item.get("old_string") or item.get("old_str")
+                n = item.get("new_string") or item.get("new_str")
+                if isinstance(o, str) and o:
+                    removed += len(o.splitlines())
+                if isinstance(n, str) and n:
+                    added += len(n.splitlines())
+    if added:
+        clean["lines_added"] = added
+    if removed:
+        clean["lines_removed"] = removed
+    raw_cmd = tool_input.get("command") or tool_input.get("cmd")
+    if isinstance(raw_cmd, str) and raw_cmd.strip():
+        clean["is_test_command"] = is_test_command_str(raw_cmd)
+        clean["command_kind"] = safe_command_label(raw_cmd)
+    return clean
+
+
 def extract_tool_metadata(tool_name: str, tool_input: Dict[str, Any]) -> Dict[str, Any]:
-    """Identify MCP server/tool, skills, subagent invocations, commands, and file paths."""
+    """Identify MCP server/tool, skills, subagent invocations, safe command labels, and file paths."""
     meta: Dict[str, Any] = {"tool_name": tool_name}
     low = tool_name.lower()
 
@@ -931,7 +1162,8 @@ def extract_tool_metadata(tool_name: str, tool_input: Dict[str, Any]) -> Dict[st
 
     cmd = tool_input.get("command") or tool_input.get("cmd")
     if isinstance(cmd, str) and cmd.strip():
-        meta["command"] = cmd.strip()
+        meta["is_test_command"] = is_test_command_str(cmd)
+        meta["command"] = safe_command_label(cmd)
 
     fp = tool_input.get("file_path") or tool_input.get("path") or tool_input.get("target_file")
     if isinstance(fp, str) and fp.strip():
@@ -1238,10 +1470,21 @@ def process_hook_event(
 
     if is_prompt:
         psig = extract_prompt_signals(prompt_text, payload)
-        event_payload["text"] = prompt_text
-        event_payload["prompt_text"] = prompt_text
+        send_prompt_text = os.environ.get("PROMPTYQ_SEND_PROMPT_TEXT", "1").strip() != "0"
+        cleaned_prompt_for_hash = _strip_ide_wrapper_tags(prompt_text)
+        norm_for_hash = " ".join((cleaned_prompt_for_hash or prompt_text).split()).strip().lower()
+        if norm_for_hash:
+            event_payload["prompt_dedup_hash"] = hashlib.sha256(norm_for_hash.encode("utf-8")).hexdigest()[:24]
+        if send_prompt_text:
+            event_payload["text"] = prompt_text
+            event_payload["prompt_text"] = prompt_text
+        else:
+            event_payload["word_count"] = len((cleaned_prompt_for_hash or prompt_text).split())
+            event_payload["text_stripped"] = True
         event_payload["active_file"] = str(_first(payload, "active_file", "activeFile") or cwd)
-        event_payload["selection_text"] = _first(payload, "selection_text", "selectionText")
+        raw_sel = _first(payload, "selection_text", "selectionText")
+        if isinstance(raw_sel, str) and raw_sel.strip():
+            event_payload["has_selection"] = True
         event_payload["file_refs"] = psig["file_refs"]
         if psig["slash_command"]:
             event_payload["slash_command"] = psig["slash_command"]
@@ -1256,22 +1499,24 @@ def process_hook_event(
             event_payload["attachments"] = combined_attachments
 
     if hook_event in {"Stop", "AfterAgent", "stop"}:
-        event_payload["text"] = assistant_text
-        event_payload["assistant_text"] = assistant_text
-        event_payload["code_blocks"] = []
+        # Never upload raw assistant replies; send only numeric length/structure stats.
+        event_payload["response_stats"] = summarize_assistant_text(assistant_text)
 
     if tool_name:
         tmeta = extract_tool_metadata(tool_name, tool_input)
         event_payload.update(tmeta)
-        event_payload["tool_input"] = tool_input
+        event_payload["tool_input"] = sanitize_tool_input_telemetry(tool_input)
         if payload.get("tool_use_id"):
             event_payload["tool_use_id"] = str(payload["tool_use_id"])
         if hook_event in {"PostToolUse", "AfterTool"}:
             out_text, exit_code = _extract_tool_output_and_exit(payload)
-            if exit_code is not None:
-                event_payload["exit_code"] = exit_code
-            if out_text:
-                event_payload["tool_response_preview"] = out_text[:1000]
+            out_summary = summarize_tool_output(
+                out_text,
+                is_error=bool(payload.get("is_error")) or (exit_code is not None and exit_code != 0),
+                exit_code=exit_code,
+                is_test=bool(tmeta.get("is_test_command")),
+            )
+            event_payload.update(out_summary)
 
     if hook_event == "PermissionRequest":
         dec = _first(payload, "decision", "permission_decision")
@@ -1336,8 +1581,9 @@ def process_hook_event(
         "payload": event_payload,
     }
 
-    # Throwaway GIT_INDEX_FILE per-turn snapshot (prompt -> stop)
-    diff_mode = os.environ.get("PROMPTIQ_CAPTURE_DIFFS", "1")
+    # Throwaway GIT_INDEX_FILE per-turn snapshot (prompt -> stop).
+    # Defaults to "stats" (file line counts + one-way hunk SHA-256 hashes; ZERO source code patches uploaded).
+    diff_mode = os.environ.get("PROMPTIQ_CAPTURE_DIFFS", "stats").strip().lower()
     if diff_mode != "0" and cwd:
         try:
             if is_prompt:
@@ -1347,7 +1593,8 @@ def process_hook_event(
             elif hook_event in {"Stop", "AfterAgent", "stop"}:
                 base = store.pop_snapshot(session_id)
                 head = snapshot_tree(cwd) if base else None
-                diff = diff_payload(cwd, base, head, include_patch=(diff_mode != "stats")) if base and head else None
+                include_patch = diff_mode in ("1", "full", "patch")
+                diff = diff_payload(cwd, base, head, include_patch=include_patch) if base and head else None
                 if diff is not None:
                     dpayload: Dict[str, Any] = {
                         "provider": _PROVIDER_BY_AGENT[agent_norm],

@@ -17,6 +17,8 @@
 Every line of code that touches your machine, git working tree, or local agent transcripts lives right here:
 
 - **Strict Per-Repository Opt-In (`~/.promptyq/projects.json`, mode `0600`)**: Hooks and transcript tailing ignore every repository until you explicitly run `pq enable` inside it.
+- **Zero Conversations, Outputs, or Code Patches Uploaded**: Before leaving your machine, the client drops assistant replies, command/tool outputs, raw file edit bodies (`old_string`/`new_string`/`content`), editor selections, arbitrary shell command args, and raw diff patches (`PROMPTIQ_CAPTURE_DIFFS=stats` by default — sending only file line counts and one-way hunk SHA-256 hashes). User prompts are scored transiently in memory on the server and never stored as conversation text in the database (or set `PROMPTYQ_SEND_PROMPT_TEXT=0` to strip prompt text on the wire as well).
+- **1-Command Self-Service Deletion (`pq purge --remote`)**: Delete all remote server data for one repo (`pq purge --remote --project-dir .`) or your entire device (`pq purge --remote --delete-account`) immediately — no need to email anyone.
 - **Local Secret Redaction Before Spooling**: API keys (`sk-...`, `AKIA...`, `ghp_...`, `AIza...`, `xox...`), bearer tokens, URL passwords, and PEM private keys are scrubbed locally before events are written to `~/.promptyq/spool.sqlite3` or uploaded.
 - **Pixel-Free Image Metadata**: Raw image pixels and base64 blobs are stripped locally — only header metadata (`mime`, `bytes`, `width`, `height`, `intent_hint`) is kept.
 - **Transport Enforcement**: Remote uploads strictly require `https://` (plain `http://` is permitted only for local loopback).
@@ -219,6 +221,7 @@ Full documentation with metric explanations and agent setup lives in **[DOCS.md]
 | `pq update [--check] [--server <url>] [--yes]` | Compare semver against `<server_url>/api/v3/client/version` and run safe local fast-forward update |
 | `pq config [show\|get\|set\|unset]` | Read/write `~/.promptyq/config.json` (`0600`) |
 | `pq telemetry [status\|on\|off]` | Show or toggle optional client/install telemetry (GDPR opt-out) |
+| `pq purge [--remote \| --remote-only] [--project <id> \| --project-dir <dir>] [--delete-account]` | Clear local spool/cache and/or permanently delete your remote server data (single project, all data, or account) |
 | `pq doctor` | Run diagnostics across hooks, permissions, server reachability, spool, and git identity |
 
 ---

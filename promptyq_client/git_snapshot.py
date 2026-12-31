@@ -80,7 +80,37 @@ def snapshot_tree(cwd: str) -> Optional[str]:
     return tree.strip() if tree else None
 
 
-def diff_payload(cwd: str, base: str, head: str, max_patch_bytes: int = MAX_PATCH_BYTES, include_patch: bool = True) -> Optional[Dict[str, Any]]:
+def _hunk_hashes_from_patch(patch: str) -> Dict[str, List[str]]:
+    """Compute one-way per-file SHA-256 hunk hashes from a unified diff (zero source code retained)."""
+    if not patch:
+        return {}
+    out: Dict[str, List[str]] = {}
+    cur_file = ""
+    cur_hunk: List[str] = []
+
+    def _flush() -> None:
+        if cur_file and cur_hunk:
+            h = hashlib.sha256("\n".join(cur_hunk).encode("utf-8", errors="ignore")).hexdigest()[:24]
+            out.setdefault(cur_file, []).append(h)
+
+    for line in patch.splitlines():
+        if line.startswith("+++ "):
+            _flush()
+            cur_hunk = []
+            path = line[4:].strip()
+            if path.startswith("b/"):
+                path = path[2:]
+            cur_file = "" if path == "/dev/null" else path
+        elif line.startswith("@@ "):
+            _flush()
+            cur_hunk = []
+        elif cur_file and (line.startswith("+") or line.startswith("-")) and not line.startswith(("+++", "---")):
+            cur_hunk.append(line)
+    _flush()
+    return {k: v[:50] for k, v in list(out.items())[:100]}
+
+
+def diff_payload(cwd: str, base: str, head: str, max_patch_bytes: int = MAX_PATCH_BYTES, include_patch: bool = False) -> Optional[Dict[str, Any]]:
     root, _, prefix = _scope(cwd)
     if not root or base == head:
         return None
@@ -103,8 +133,12 @@ def diff_payload(cwd: str, base: str, head: str, max_patch_bytes: int = MAX_PATC
     if not files:
         return None
     payload: Dict[str, Any] = {"base": base, "head": head, "files": files, "truncated": False}
+    raw_patch = _git(root, "diff", "-U1", "--no-color", "--no-ext-diff", "--no-renames", *scope, base, head, "--", ".", *PATCH_EXCLUDES) or ""
+    hunk_hashes = _hunk_hashes_from_patch(raw_patch)
+    if hunk_hashes:
+        payload["hunk_hashes"] = hunk_hashes
     if include_patch:
-        patch = _git(root, "diff", "-U1", "--no-color", "--no-ext-diff", "--no-renames", *scope, base, head, "--", ".", *PATCH_EXCLUDES) or ""
+        patch = raw_patch
         if len(patch.encode()) > max_patch_bytes:
             patch = patch.encode()[:max_patch_bytes].decode(errors="ignore")
             patch = patch[: patch.rfind("\n") + 1]
