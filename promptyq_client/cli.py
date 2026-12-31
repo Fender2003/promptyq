@@ -2124,7 +2124,8 @@ def _format_score_report(data: Dict[str, Any], st: _Style, *, ascii_only: bool =
 def _cmd_score(args: argparse.Namespace, st: _Style) -> int:
     refresh_only = bool(getattr(args, "refresh_cache_only", False))
     home_dir = Path(args.home_dir).expanduser() if getattr(args, "home_dir", None) else None
-    cfg = load_config()
+    cfg_file = _config_path_for_home(home_dir) or config_path()
+    cfg = load_config(path=cfg_file)
     server_url = (args.server or "").strip().rstrip("/") if args.server else resolve_server_url(cfg)
     if not is_safe_endpoint(server_url):
         if refresh_only:
@@ -2184,7 +2185,16 @@ def _cmd_score(args: argparse.Namespace, st: _Style) -> int:
         params["session_id"] = session_id
     url = f"{server_url}/api/v3/me/mini?{urlencode(params)}"
 
-    status, data, err = _http_get_json(url, timeout=6.0, token=token or None)
+    raw_surface = (getattr(args, "surface", None) or os.environ.get("PROMPTYQ_SURFACE") or "").strip().lower().replace("-", "_")
+    surface_headers = (
+        {"X-PromptyQ-Surface": raw_surface}
+        if raw_surface in ("cli", "claude_plugin", "macos_app", "vscode") and is_telemetry_enabled(cfg)
+        else None
+    )
+    get_kwargs: Dict[str, Any] = {"timeout": 6.0, "token": token or None}
+    if surface_headers:
+        get_kwargs["extra_headers"] = surface_headers
+    status, data, err = _http_get_json(url, **get_kwargs)
     if (
         status == 401
         and not just_provisioned
@@ -2202,7 +2212,8 @@ def _cmd_score(args: argparse.Namespace, st: _Style) -> int:
         )
         new_tok = resolve_token(cfg)
         if refreshed.get("authenticated") and new_tok:
-            status, data, err = _http_get_json(url, timeout=6.0, token=new_tok)
+            get_kwargs["token"] = new_tok
+            status, data, err = _http_get_json(url, **get_kwargs)
     if err is not None or not (200 <= status < 300) or not isinstance(data, dict):
         if refresh_only:
             return 1
@@ -3865,6 +3876,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--flush",
         action="store_true",
         help="Incrementally tail and flush recent transcript/spool events before fetching scores.",
+    )
+    p_sc.add_argument(
+        "--surface",
+        default=None,
+        choices=("cli", "claude_plugin", "macos_app", "vscode"),
+        help="Calling surface tag for anonymous aggregate telemetry (default: cli).",
     )
     p_sc.add_argument("--server", default=None, help="Override server URL.")
     p_sc.add_argument("--home-dir", default=None, help="Override home directory.")

@@ -461,7 +461,7 @@ def test_cursor_grok_hooks_and_antigravity_statusline_and_grok_manifest(tmp_path
     repo_root = Path(__file__).resolve().parents[1]
     grok_mkt = json.loads((repo_root / ".grok-plugin" / "marketplace.json").read_text(encoding="utf-8"))
     assert grok_mkt["name"] == "promptyq"
-    assert grok_mkt["plugins"][0]["version"] == "3.4.3"
+    assert grok_mkt["plugins"][0]["version"] == "3.4.4"
 
 
 def test_mini_loopback_bridge_local_sessions_and_csrf(tmp_path: Path, monkeypatch) -> None:

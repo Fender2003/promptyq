@@ -909,7 +909,7 @@ describe('PromptyQ AbovePrompt Band helpers', () => {
       reason: 'end_turn',
     } as never)
     expect(spawned.length).toBe(1)
-    expect(spawned[0]).toEqual(['pq', 'score', '--flush', '--json', '--project-dir', '/Users/dhruv/quantum'])
+    expect(spawned[0]).toEqual(['pq', 'score', '--flush', '--surface', 'claude_plugin', '--json', '--project-dir', '/Users/dhruv/quantum'])
 
     // 2. External refresh (e.g. PromptyQ.app) writes a newer score_cache with updated_at=2000
     cachePayload = {
