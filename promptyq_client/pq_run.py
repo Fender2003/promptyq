@@ -963,6 +963,37 @@ class SpoolDB:
             cur = conn.execute("DELETE FROM buffered_events")
         return int(cur.rowcount) if cur.rowcount is not None and cur.rowcount >= 0 else 0
 
+    def delete_events_for_project(self, project_id: str) -> int:
+        """Delete pending rows in ``buffered_events`` matching ``project_id``."""
+        pid = str(project_id or "").strip()
+        if not pid:
+            return 0
+        with self._connect() as conn:
+            rows = conn.execute("SELECT id, payload FROM buffered_events").fetchall()
+            to_delete: List[str] = []
+            for r in rows:
+                try:
+                    ev = json.loads(r["payload"])
+                    pl = ev.get("payload") if isinstance(ev, dict) else None
+                    if not isinstance(pl, dict):
+                        continue
+                    proj = pl.get("project") if isinstance(pl.get("project"), dict) else {}
+                    ev_pid = str(proj.get("id") or pl.get("project_id") or "").strip()
+                    if ev_pid == pid:
+                        to_delete.append(str(r["id"]))
+                except Exception:
+                    continue
+            if not to_delete:
+                return 0
+            deleted_total = 0
+            for idx in range(0, len(to_delete), 500):
+                batch = to_delete[idx : idx + 500]
+                placeholders = ",".join("?" for _ in batch)
+                cur = conn.execute(f"DELETE FROM buffered_events WHERE id IN ({placeholders})", batch)
+                if cur.rowcount is not None and cur.rowcount > 0:
+                    deleted_total += int(cur.rowcount)
+        return deleted_total
+
     def fetch_events(self, limit: int = 100) -> List[Dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
@@ -1481,6 +1512,12 @@ class BucketAReceipt:
     def to_event(self, *, session_id: str | None = None, user_id: str | None = None) -> Dict[str, Any]:
         sid = session_id or os.environ.get("PQ_SESSION_ID") or os.environ.get("CLAUDE_SESSION_ID") or f"pq-run-{self.project_id}"
         uid = user_id or os.environ.get("PROMPTYQ_USER_ID") or os.environ.get("PROMPTIQ_USER_ID") or os.environ.get("USER", "local-user")
+        ev_payload = self.to_dict(include_output=False)
+        # Never upload raw shell arguments or local filesystem log paths to the remote server.
+        from .pq_hooks import safe_command_label
+
+        ev_payload["command"] = safe_command_label(self.command)
+        ev_payload.pop("raw_log_path", None)
         return {
             "id": f"pqrun:{self.receipt_id}",
             "session_id": sid,
@@ -1488,7 +1525,7 @@ class BucketAReceipt:
             "turn_index": 0,
             "event_type": "pq_run_distilled",
             "timestamp": self.created_at,
-            "payload": self.to_dict(include_output=False),
+            "payload": ev_payload,
         }
 
 

@@ -1,4 +1,4 @@
-# PromptyQ Documentation (`promptyq-client` v3.4.2)
+# PromptyQ Documentation (`promptyq-client` v3.4.3)
 
 > **Live Web Docs & Interactive Reference:** [https://v3.92-5-14-65.sslip.io/docs](https://v3.92-5-14-65.sslip.io/docs)
 
@@ -198,6 +198,7 @@ Your rolling **Craft Score** synthesizes five observable engineering habits from
 | `pq login [--server <url>] [--token <tok>]` | Open browser sign-in or store a bearer token in `~/.promptyq/config.json` (`0600`) |
 | `pq config [show\|get\|set\|set-url\|unset]` | Read or write `~/.promptyq/config.json` (`0600`) |
 | `pq telemetry [status\|on\|off]` | Show or toggle optional install/client telemetry (GDPR opt-out) |
+| `pq purge [--remote \| --remote-only] [--project <id> \| --project-dir <dir>] [--delete-account]` | Clear local spool/cache and/or permanently delete your remote server data (single project, all data, or account) |
 | `pq update [--check] [--yes]` | Check server semver and safely fast-forward update `~/.promptyq/app` |
 | `pq doctor` | Diagnose hooks, `0600` permissions, endpoint security, server reachability, spool, and git identity |
 
@@ -223,6 +224,10 @@ Your rolling **Craft Score** synthesizes five observable engineering habits from
 
 Every single privacy boundary is enforced **locally** in this open-source repository before any byte leaves your machine:
 
+- **Zero-Conversation Client Wire Contract**: Assistant replies, tool/command outputs, file edit bodies (`old_string`/`new_string`/`content`), editor selections (`selection_text`), raw shell command arguments, and raw source-code diff patches are stripped **locally before spooling or uploading**. Only structured numeric/boolean metrics (`response_stats`, `output_bytes`, `is_test_command`, `passed`/`failed`, file paths, line counts, and one-way SHA-256 `hunk_hashes`) are sent.
+- **Diff Stats Default (`PROMPTIQ_CAPTURE_DIFFS=stats`)**: Git diff snapshots default to file line-change statistics and one-way SHA-256 hunk hashes — zero source-code patch lines leave your machine unless you explicitly opt in (`PROMPTIQ_CAPTURE_DIFFS=patch`).
+- **Strict Zero-Prompt-Wire Mode (`PROMPTYQ_SEND_PROMPT_TEXT=0`)**: Set `PROMPTYQ_SEND_PROMPT_TEXT=0` to strip user prompt text locally before upload as well, sending only one-way `prompt_dedup_hash`, word count, and structural signals. On the server, raw prompt prose is never written to SQLite — numeric/boolean craft signals are extracted transiently in RAM and raw text is discarded.
+- **Self-Service Remote Deletion (`pq purge --remote`)**: Permanently delete one project (`pq purge --remote --project-dir .`), all your remote telemetry (`pq purge --remote`), or your entire remote account (`pq purge --remote --delete-account`) directly from the CLI.
 - **Strict Per-Repo Opt-In**: `~/.promptyq/projects.json` (`0600`) defaults to `opt_in_only: true`. Unregistered folders are ignored by both live hooks and the transcript tailer.
 - **Local Secret Redaction**: API keys (`sk-...`, `AKIA...`, `ghp_...`, `AIza...`, `xox...`), bearer tokens, URL credentials, and PEM private keys are scrubbed before spooling or uploading.
 - **Pixel-Free Image Metadata**: Base64 and local image attachments are reduced to header metadata (`mime`, `bytes`, `width`, `height`, `intent_hint`). Raw pixels are never stored or uploaded.

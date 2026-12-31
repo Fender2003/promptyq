@@ -645,3 +645,534 @@ def test_hooks_opt_in_zero_spool_write_and_root_disable_honored(
     assert ev_after_disable["payload"]["project"]["id"] == parent_entry["id"]
 
 
+def test_zero_conversation_wire_contract_strips_replies_outputs_code_and_patches(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+    from promptyq_client.pq_hooks import process_hook_event
+
+    home = tmp_path / "home"
+    home.mkdir()
+    repo = tmp_path / "project-helios"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True)
+    subprocess.run(["git", "config", "user.email", "dev@example.com"], cwd=str(repo), check=True)
+    subprocess.run(["git", "config", "user.name", "Dev"], cwd=str(repo), check=True)
+    (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "app.py"], cwd=str(repo), check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(repo), check=True)
+
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PROMPTYQ_HOME", str(home / ".promptyq"))
+    monkeypatch.delenv("PROMPTIQ_CAPTURE_DIFFS", raising=False)
+    monkeypatch.delenv("PROMPTYQ_SEND_PROMPT_TEXT", raising=False)
+    enable_project(repo, home_dir=home)
+
+    spool = SpoolDB(home / ".promptyq" / "spool.sqlite3")
+    secret_biz = "George_Private_Helios_Plan"
+    secret_code = "def tharp_labs_secret(): return 123456"
+    secret_reply = "Here is the confidential Helios schema for George."
+    secret_output = f"{secret_biz} 4 passed in 0.2s"
+
+    # 1) Prompt hook: drops selection_text, sets has_selection=True and prompt_dedup_hash
+    ev_prompt, _ = process_hook_event(
+        {
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "sess-priv",
+            "cwd": str(repo),
+            "prompt": "Update app.py and run pytest",
+            "selection_text": secret_code,
+        },
+        agent="claude",
+        spool=spool,
+        sync=False,
+        home_dir=home,
+    )
+    assert "selection_text" not in ev_prompt["payload"]
+    assert ev_prompt["payload"].get("has_selection") is True
+    assert ev_prompt["payload"].get("prompt_dedup_hash")
+
+    # 2) Edit + Bash tool hooks: strips code bodies, raw command args, and tool_response_preview
+    ev_edit, _ = process_hook_event(
+        {
+            "hook_event_name": "PreToolUse",
+            "session_id": "sess-priv",
+            "cwd": str(repo),
+            "tool_name": "Edit",
+            "tool_use_id": "tu-e1",
+            "tool_input": {"file_path": "app.py", "old_string": "x = 1", "new_string": secret_code},
+        },
+        agent="claude",
+        spool=spool,
+        sync=False,
+        home_dir=home,
+    )
+    assert secret_code not in json.dumps(ev_edit)
+    assert ev_edit["payload"]["tool_input"]["lines_added"] == 1
+    assert ev_edit["payload"]["tool_input"]["lines_removed"] == 1
+
+    ev_bash_post, _ = process_hook_event(
+        {
+            "hook_event_name": "PostToolUse",
+            "session_id": "sess-priv",
+            "cwd": str(repo),
+            "tool_name": "Bash",
+            "tool_use_id": "tu-b1",
+            "tool_input": {"command": f"pytest -q tests/test_app.py -k {secret_biz}"},
+            "tool_response": {"stdout": secret_output, "exit_code": 0},
+        },
+        agent="claude",
+        spool=spool,
+        sync=False,
+        home_dir=home,
+    )
+    assert "tool_response_preview" not in ev_bash_post["payload"]
+    assert secret_biz not in json.dumps(ev_bash_post)
+    assert ev_bash_post["payload"]["command"] == "pytest"
+    assert ev_bash_post["payload"]["is_test_command"] is True
+    assert ev_bash_post["payload"]["test_passed"] is True
+    assert ev_bash_post["payload"]["output_bytes"] == len(secret_output.encode("utf-8"))
+
+    # 3) Modify tracked file and fire Stop hook -> diff_snapshot sends stats + hunk_hashes ONLY (NO patch!)
+    #    and response_received sends response_stats ONLY (NO assistant_text!)
+    (repo / "app.py").write_text(f"{secret_code}\n", encoding="utf-8")
+    ev_stop, _ = process_hook_event(
+        {
+            "hook_event_name": "Stop",
+            "session_id": "sess-priv",
+            "cwd": str(repo),
+            "last_assistant_message": secret_reply,
+        },
+        agent="claude",
+        spool=spool,
+        sync=False,
+        home_dir=home,
+    )
+    assert "assistant_text" not in ev_stop["payload"]
+    assert "text" not in ev_stop["payload"]
+    assert secret_reply not in json.dumps(ev_stop)
+    assert ev_stop["payload"]["response_stats"]["char_count"] == len(secret_reply)
+
+    queued = spool.fetch_events(limit=50)
+    diffs = [e for e in queued if e["event_type"] == "diff_snapshot"]
+    assert len(diffs) == 1
+    assert "patch" not in diffs[0]["payload"]
+    assert secret_code not in json.dumps(diffs[0])
+    assert "app.py" in diffs[0]["payload"]["hunk_hashes"]
+
+    # 4) PROMPTYQ_SEND_PROMPT_TEXT=0 omits prompt text on wire as well
+    monkeypatch.setenv("PROMPTYQ_SEND_PROMPT_TEXT", "0")
+    ev_zero_wire, _ = process_hook_event(
+        {
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "sess-priv-2",
+            "cwd": str(repo),
+            "prompt": f"Secret wire prompt {secret_biz}",
+        },
+        agent="claude",
+        spool=spool,
+        sync=False,
+        home_dir=home,
+    )
+    assert "text" not in ev_zero_wire["payload"]
+    assert "prompt_text" not in ev_zero_wire["payload"]
+    assert secret_biz not in json.dumps(ev_zero_wire)
+    assert ev_zero_wire["payload"]["text_stripped"] is True
+
+    # 5) Claude transcript tailer also drops replies, tool outputs, edit code bodies, and selection_text
+    monkeypatch.delenv("PROMPTYQ_SEND_PROMPT_TEXT", raising=False)
+    claude_dir = home / ".claude" / "projects" / "-Users-test-helios"
+    claude_dir.mkdir(parents=True)
+    transcript = claude_dir / "sess-tail-priv.jsonl"
+    transcript.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "user",
+                        "sessionId": "sess-tail-priv",
+                        "cwd": str(repo),
+                        "timestamp": "2026-12-31T10:00:00.000Z",
+                        "message": {
+                            "role": "user",
+                            "content": f"<ide_selection>app.py:1-2\n{secret_code}</ide_selection>\nCheck app.py",
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "sessionId": "sess-tail-priv",
+                        "cwd": str(repo),
+                        "timestamp": "2026-12-31T10:00:02.000Z",
+                        "message": {
+                            "id": "msg_p1",
+                            "role": "assistant",
+                            "model": "claude-opus-4-6",
+                            "content": [
+                                {"type": "text", "text": secret_reply},
+                                {
+                                    "type": "tool_use",
+                                    "id": "tu_t1",
+                                    "name": "Edit",
+                                    "input": {"file_path": "app.py", "old_string": "x=1", "new_string": secret_code},
+                                },
+                            ],
+                            "usage": {"input_tokens": 100, "cache_read_input_tokens": 800, "output_tokens": 50},
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "user",
+                        "sessionId": "sess-tail-priv",
+                        "cwd": str(repo),
+                        "timestamp": "2026-12-31T10:00:03.000Z",
+                        "message": {
+                            "role": "user",
+                            "content": [{"type": "tool_result", "tool_use_id": "tu_t1", "content": secret_output, "is_error": False}],
+                        },
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    odb = TailerOffsetDB(home / ".promptyq" / "tailer_offsets.sqlite3")
+    spool_t = SpoolDB(home / ".promptyq" / "spool_tail.sqlite3")
+    tail_once(
+        claude_dir=home / ".claude" / "projects",
+        agents=["claude"],
+        offset_db=odb,
+        spool=spool_t,
+        flush=False,
+        only_enabled_projects=True,
+        home_dir=home,
+    )
+    tailed_dump = json.dumps(spool_t.fetch_events(limit=50))
+    for forbidden in (secret_reply, secret_code, secret_output, "assistant_text", "tool_response_preview", "old_string", "new_string", "selection_text"):
+        assert forbidden not in tailed_dump, f"Found {forbidden!r} in tailed events!"
+
+
+def test_pq_purge_remote_and_local(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    repo = tmp_path / "project-helios"
+    repo.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PROMPTYQ_HOME", str(home / ".promptyq"))
+    monkeypatch.setenv("PROMPTYQ_ACCESS_TOKEN", "tok-self-delete")
+    entry = enable_project(repo, home_dir=home)
+    pid = entry["id"]
+
+    cache_file = home / ".promptyq" / "score_cache" / f"{pid}.json"
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    cache_file.write_text(json.dumps({"overall_score": 70}), encoding="utf-8")
+
+    deleted_urls: list[str] = []
+
+    def fake_delete(url: str, *, timeout: float = 8.0, token: str | None = None, extra_headers=None):
+        assert token == "tok-self-delete"
+        deleted_urls.append(url)
+        return 200, {"ok": True, "deleted": {"events": 12}}, None
+
+    monkeypatch.setattr(cli, "_http_delete_json", fake_delete)
+
+    # 1) Purge single project remotely + clear its local score_cache
+    rc = cli.main([
+        "purge",
+        "--remote",
+        "--project-dir",
+        str(repo),
+        "--server",
+        "https://v3.example.com",
+        "--home-dir",
+        str(home),
+        "--json",
+    ])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is True
+    assert deleted_urls == [f"https://v3.example.com/api/v3/me/projects/{pid}"]
+    assert not cache_file.exists()
+
+    # 2) Purge all remote server data + account
+    rc2 = cli.main([
+        "purge",
+        "--remote",
+        "--delete-account",
+        "--server",
+        "https://v3.example.com",
+        "--home-dir",
+        str(home),
+        "--json",
+    ])
+    assert rc2 == 0
+    assert deleted_urls[1] == "https://v3.example.com/api/v3/me/data?delete_account=true"
+
+    # 3) Refuses insecure plain HTTP for remote host
+    rc3 = cli.main([
+        "purge",
+        "--remote",
+        "--server",
+        "http://evil.example.com",
+        "--home-dir",
+        str(home),
+        "--json",
+    ])
+    assert rc3 == 2
+
+    # 4) Rejects path-traversal project IDs and conflicting flags
+    rc4 = cli.main([
+        "purge",
+        "--remote",
+        "--project",
+        "../data?delete_account=true",
+        "--server",
+        "https://v3.example.com",
+        "--home-dir",
+        str(home),
+        "--json",
+    ])
+    assert rc4 == 2
+    assert len(deleted_urls) == 2
+
+    rc5 = cli.main([
+        "purge",
+        "--remote",
+        "--project",
+        pid,
+        "--delete-account",
+        "--server",
+        "https://v3.example.com",
+        "--home-dir",
+        str(home),
+        "--json",
+    ])
+    assert rc5 == 2
+    assert len(deleted_urls) == 2
+
+
+def test_pq_purge_remote_only_per_project_spool_and_home_dir_config(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from promptyq_client.pq_hooks import save_config
+    from promptyq_client.pq_run import SpoolDB
+    from promptyq_client.pq_tailer import TailerOffsetDB
+
+    home = tmp_path / "isolated-home"
+    home.mkdir()
+    repo_a = tmp_path / "repo-a"
+    repo_b = tmp_path / "repo-b"
+    repo_a.mkdir()
+    repo_b.mkdir()
+    monkeypatch.delenv("PROMPTYQ_ACCESS_TOKEN", raising=False)
+    monkeypatch.delenv("PROMPTIQ_ACCESS_TOKEN", raising=False)
+    monkeypatch.delenv("PROMPTYQ_TOKEN", raising=False)
+    monkeypatch.delenv("PROMPTYQ_API_TOKEN", raising=False)
+
+    cfg_file = home / ".promptyq" / "config.json"
+    save_config({"server_url": "https://isolated.example.com", "api_token": "tok-home-only", "user_id": "u-iso"}, path=cfg_file)
+    entry_a = enable_project(repo_a, home_dir=home)
+    entry_b = enable_project(repo_b, home_dir=home)
+    pid_a, pid_b = entry_a["id"], entry_b["id"]
+
+    # Seed spool events for both projects + offset checkpoint + score cache
+    sp = SpoolDB(home / ".promptyq" / "spool.sqlite3")
+    sp.enqueue_event({"id": "ev-a", "session_id": "s1", "user_id": "u-iso", "event_type": "prompt_submitted", "turn_index": 1, "timestamp": "2026-12-31T10:00:00Z", "payload": {"project": {"id": pid_a, "name": "repo-a"}}})
+    sp.enqueue_event({"id": "ev-b", "session_id": "s2", "user_id": "u-iso", "event_type": "prompt_submitted", "turn_index": 1, "timestamp": "2026-12-31T10:00:00Z", "payload": {"project": {"id": pid_b, "name": "repo-b"}}})
+    cache_a = home / ".promptyq" / "score_cache" / f"{pid_a}.json"
+    cache_a.parent.mkdir(parents=True, exist_ok=True)
+    cache_a.write_text("{}", encoding="utf-8")
+    dummy_t = tmp_path / "sess.jsonl"
+    dummy_t.write_text("{}\n", encoding="utf-8")
+    odb = TailerOffsetDB(home / ".promptyq" / "tailer_offsets.sqlite3")
+    odb.save_checkpoint(dummy_t, agent="claude", inode=1, byte_offset=3, file_size=3, mtime_ns=1, state={"project_id": pid_a})
+
+    seen: list[tuple[str, str | None]] = []
+
+    def fake_delete(url: str, *, timeout: float = 8.0, token: str | None = None, extra_headers=None):
+        seen.append((url, token))
+        return 200, {"ok": True}, None
+
+    monkeypatch.setattr(cli, "_http_delete_json", fake_delete)
+
+    # 1) --remote-only calls DELETE against --home-dir's config and leaves local spool/cache untouched
+    rc_ro = cli.main(["purge", "--remote-only", "--project", pid_a, "--home-dir", str(home), "--json"])
+    assert rc_ro == 0
+    out_ro = json.loads(capsys.readouterr().out)
+    assert out_ro["local"] is None
+    assert seen[-1] == (f"https://isolated.example.com/api/v3/me/projects/{pid_a}", "tok-home-only")
+    assert sp.pending_event_count() == 2
+    assert cache_a.exists()
+
+    # 2) --remote --project clears ONLY repo-a spool & cache, keeps repo-b spool AND preserves tailer offsets
+    rc_p = cli.main(["purge", "--remote", "--project", pid_a, "--home-dir", str(home), "--json"])
+    assert rc_p == 0
+    out_p = json.loads(capsys.readouterr().out)
+    assert out_p["local"]["cleared_spool_events"] == 1
+    assert out_p["local"]["preserved_offsets"] is True
+    assert sp.pending_event_count() == 1
+    assert not cache_a.exists()
+    assert odb.get_checkpoint(dummy_t) is not None
+
+    # 3) --remote --delete-account clears credentials even when --home-dir is omitted (uses default config_path)
+    monkeypatch.setenv("PROMPTYQ_HOME", str(home / ".promptyq"))
+    rc_da = cli.main(["purge", "--remote", "--delete-account", "--json"])
+    assert rc_da == 0
+    saved_after = json.loads(cfg_file.read_text(encoding="utf-8"))
+    assert "api_token" not in saved_after
+    assert "user_id" not in saved_after
+
+    # 4) Loopback local server works even without a token
+    rc_lb = cli.main(["purge", "--remote-only", "--server", "http://127.0.0.1:8765", "--home-dir", str(home), "--json"])
+    assert rc_lb == 0
+    assert seen[-1] == ("http://127.0.0.1:8765/api/v3/me/data", None)
+
+
+def test_safe_command_label_pq_run_and_sessions_zero_conversation_wire_contract(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sqlite3
+    from promptyq_client.pq_hooks import safe_command_label
+    from promptyq_client.pq_run import BucketAReceipt
+    from promptyq_client.pq_sessions import (
+        extract_antigravity_session_events,
+        extract_cursor_session_events,
+        extract_grok_session_events,
+        extract_t3code_session_events,
+    )
+    from promptyq_client.pq_tailer import TailerOffsetDB, tail_once
+    from promptyq_client.pq_run import SpoolDB
+
+    # 1) safe_command_label never leaks flags, repo names, secrets, or module names
+    assert safe_command_label("mvn -Ddb.pass=SecretVal -Dclient=Helios test") == "mvn test"
+    assert safe_command_label("./gradlew -PapiKey=XYZ123 test") == "gradle test"
+    assert safe_command_label("FOO=1 git -C private_helios_repo status") == "git status"
+    assert safe_command_label("mypy helios_margin_engine") == "mypy"
+    assert safe_command_label("pyflakes secret_pkg") == "pyflakes"
+
+    # 2) BucketAReceipt.to_event sanitizes command and omits raw_log_path
+    rec = BucketAReceipt(
+        receipt_id="rcpt-1",
+        created_at="2026-12-31T10:00:00Z",
+        project_id="proj-1",
+        project_name="helios",
+        command="pytest -k SecretHeliosMargin --db-pass=TOPSECRET",
+        profile="pytest",
+        exit_code=0,
+        raw_bytes=500,
+        distilled_bytes=50,
+        tokens_raw=120,
+        tokens_distilled=15,
+        tokens_saved=105,
+        raw_sha256="a" * 64,
+        distilled_sha256="b" * 64,
+        raw_log_path="/Users/secret/private/raw.log",
+    )
+    ev = rec.to_event()
+    assert ev["payload"]["command"] == "pytest"
+    assert "raw_log_path" not in ev["payload"]
+    assert "TOPSECRET" not in json.dumps(ev)
+
+    # 3) All pq_sessions agents respect PROMPTYQ_SEND_PROMPT_TEXT=0 and strip text_preview / thread_title
+    monkeypatch.setenv("PROMPTYQ_SEND_PROMPT_TEXT", "0")
+    repo = tmp_path / "helios-repo"
+    repo.mkdir()
+
+    # T3 Code SQLite fixture
+    t3_db = tmp_path / "statev2.sqlite"
+    with sqlite3.connect(str(t3_db)) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE projection_projects (project_id TEXT, title TEXT, workspace_root TEXT);
+            CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, project_id TEXT, title TEXT, default_provider TEXT, created_at TEXT, updated_at TEXT);
+            CREATE TABLE orchestration_v2_projection_messages (message_id TEXT, thread_id TEXT, run_id TEXT, role TEXT, created_at TEXT, payload_json TEXT);
+            """
+        )
+        conn.execute("INSERT INTO projection_projects VALUES ('p1', 'helios', ?)", (str(repo),))
+        conn.execute("INSERT INTO orchestration_v2_projection_threads VALUES ('th1', 'p1', 'SECRET_THREAD_TITLE_HELIOS', 'claude', '2026-12-31T10:00:00Z', '2026-12-31T10:00:05Z')")
+        conn.execute("INSERT INTO orchestration_v2_projection_messages VALUES ('m1', 'th1', 'r1', 'user', '2026-12-31T10:00:00Z', ?)", (json.dumps({"text": "SECRET_T3_PROMPT_BODY"}),))
+        conn.execute("INSERT INTO orchestration_v2_projection_messages VALUES ('m2', 'th1', 'r1', 'assistant', '2026-12-31T10:00:05Z', ?)", (json.dumps({"text": "SECRET_T3_REPLY_BODY"}),))
+    t3_evs, _ = extract_t3code_session_events(t3_db, "th1", user_id="u1", home_dir=tmp_path)
+    t3_dump = json.dumps(t3_evs)
+    for forbidden in ("SECRET_THREAD_TITLE_HELIOS", "SECRET_T3_PROMPT_BODY", "SECRET_T3_REPLY_BODY", "thread_title", "text_preview"):
+        assert forbidden not in t3_dump
+    assert any(e["event_type"] == "prompt_submitted" and e["payload"].get("prompt_dedup_hash") and e["payload"].get("text_stripped") for e in t3_evs)
+
+    # Antigravity fixture
+    ag_dir = tmp_path / "ag-sess"
+    ag_dir.mkdir()
+    ag_file = ag_dir / "transcript.jsonl"
+    ag_file.write_text(
+        json.dumps({"type": "USER_INPUT", "source": "USER_EXPLICIT", "step_index": 0, "created_at": "2026-12-31T10:00:00Z", "content": f"Workspace: {repo}\nSECRET_AG_PROMPT_BODY"}) + "\n",
+        encoding="utf-8",
+    )
+    ag_evs, _ = extract_antigravity_session_events(ag_file, user_id="u1", home_dir=tmp_path)
+    assert "SECRET_AG_PROMPT_BODY" not in json.dumps(ag_evs)
+    assert any(e["event_type"] == "prompt_submitted" and e["payload"].get("prompt_dedup_hash") for e in ag_evs)
+
+    # Cursor fixture
+    cur_file = tmp_path / "cursor.jsonl"
+    cur_file.write_text(
+        json.dumps({"role": "user", "message": {"role": "user", "content": "SECRET_CURSOR_PROMPT_BODY"}, "timestamp": "2026-12-31T10:00:00Z"}) + "\n",
+        encoding="utf-8",
+    )
+    cur_evs, _ = extract_cursor_session_events(cur_file, user_id="u1", home_dir=tmp_path)
+    assert "SECRET_CURSOR_PROMPT_BODY" not in json.dumps(cur_evs)
+    assert any(e["event_type"] == "prompt_submitted" and e["payload"].get("prompt_dedup_hash") for e in cur_evs)
+
+    # Grok chat_history.jsonl fallback fixture (no updates.jsonl -> hits fallback branch!)
+    grok_dir = tmp_path / "grok-sess"
+    grok_dir.mkdir()
+    (grok_dir / "summary.json").write_text(json.dumps({"cwd": str(repo), "model": "grok-4"}), encoding="utf-8")
+    (grok_dir / "chat_history.jsonl").write_text(
+        "\n".join([
+            json.dumps({"role": "user", "content": "SECRET_GROK_PROMPT_BODY", "timestamp": "2026-12-31T10:00:00Z"}),
+            json.dumps({"role": "assistant", "content": "SECRET_GROK_REPLY_BODY", "timestamp": "2026-12-31T10:00:05Z"}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    grok_evs, _ = extract_grok_session_events(grok_dir, user_id="u1", home_dir=tmp_path)
+    grok_dump = json.dumps(grok_evs)
+    for forbidden in ("SECRET_GROK_PROMPT_BODY", "SECRET_GROK_REPLY_BODY", "text_preview"):
+        assert forbidden not in grok_dump
+    assert any(e["event_type"] == "response_received" and isinstance(e["payload"].get("response_stats"), dict) for e in grok_evs)
+
+    # 4) Claude slash_command_invoked omits raw args
+    home = tmp_path / "slash-home"
+    home.mkdir()
+    enable_project(repo, home_dir=home)
+    claude_jsonl = home / ".claude" / "projects" / "repo-slug" / "s-slash.jsonl"
+    claude_jsonl.parent.mkdir(parents=True, exist_ok=True)
+    claude_jsonl.write_text(
+        json.dumps({
+            "type": "user",
+            "sessionId": "s-slash",
+            "cwd": str(repo),
+            "timestamp": "2026-12-31T10:00:00Z",
+            "message": {"role": "user", "content": "<command-name>/compact</command-name><command-args>keep SECRET_HELIOS_SCHEMA details</command-args>"},
+        }) + "\n",
+        encoding="utf-8",
+    )
+    sp = SpoolDB(tmp_path / "slash_spool.sqlite3")
+    odb = TailerOffsetDB(tmp_path / "slash_offsets.sqlite3")
+    tail_once(claude_dir=home / ".claude" / "projects", agents=["claude"], offset_db=odb, spool=sp, flush=False, only_enabled_projects=True, home_dir=home)
+    slash_evs = [e for e in sp.fetch_events(limit=20) if e.get("event_type") == "slash_command_invoked"]
+    assert len(slash_evs) == 1
+    assert "SECRET_HELIOS_SCHEMA" not in json.dumps(slash_evs)
+    assert "args" not in slash_evs[0]["payload"]
+    assert slash_evs[0]["payload"]["has_args"] is True
+
+
+
+

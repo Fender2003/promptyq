@@ -43,6 +43,9 @@ from .pq_hooks import (
     make_shared_event_id,
     redact_payload,
     resolve_user_id,
+    sanitize_tool_input_telemetry,
+    summarize_assistant_text,
+    summarize_tool_output,
 )
 from .pq_projects import is_project_enabled, load_projects_registry, registry_exists
 from .pq_run import SpoolDB, promptyq_home
@@ -1848,16 +1851,18 @@ def parse_claude_transcript(
                     )
                 else:
                     preview = str(tr_content or "")
+                out_summary = summarize_tool_output(
+                    preview,
+                    is_error=bool(tr.get("is_error", False)),
+                )
                 tr_payload: Dict[str, Any] = {
                     "provider": _PROVIDER_BY_AGENT["claude"],
                     "agent": "claude",
                     "source": "tailer",
                     "project": proj,
                     "tool_use_id": tuid,
-                    "is_error": bool(tr.get("is_error", False)),
+                    **out_summary,
                 }
-                if preview:
-                    tr_payload["tool_response_preview"] = preview[:1000]
                 if subagent_meta:
                     tr_payload["subagent"] = subagent_meta
                 _enqueue_event(
@@ -2025,7 +2030,7 @@ def parse_claude_transcript(
                                 "project": proj,
                                 "command": effective_meta_cmd,
                                 "slash_command": effective_meta_cmd,
-                                "args": meta_args,
+                                "has_args": bool(meta_args),
                             },
                         },
                     )
@@ -2061,7 +2066,7 @@ def parse_claude_transcript(
                             "project": proj,
                             "command": slash_cmd,
                             "slash_command": slash_cmd,
-                            "args": xml_slash_args,
+                            "has_args": bool(xml_slash_args),
                         },
                     },
                     context_text=clean_prompt,
@@ -2108,18 +2113,27 @@ def parse_claude_transcript(
                 or cwd
             )
             selection_text = selections[-1][2] if selections else None
+            send_prompt_text = os.environ.get("PROMPTYQ_SEND_PROMPT_TEXT", "1").strip() != "0"
+            norm_p = " ".join((prompt_for_signals or "").split()).strip().lower()
             prompt_payload: Dict[str, Any] = {
                 "provider": _PROVIDER_BY_AGENT["claude"],
                 "agent": "claude",
                 "source": "tailer",
                 "project": proj,
                 "cwd": cwd,
-                "text": prompt_for_signals,
-                "prompt_text": prompt_for_signals,
                 "active_file": active_file,
-                "selection_text": selection_text,
                 "file_refs": psig["file_refs"],
             }
+            if norm_p:
+                prompt_payload["prompt_dedup_hash"] = hashlib.sha256(norm_p.encode("utf-8")).hexdigest()[:24]
+            if send_prompt_text:
+                prompt_payload["text"] = prompt_for_signals
+                prompt_payload["prompt_text"] = prompt_for_signals
+            else:
+                prompt_payload["word_count"] = len((prompt_for_signals or "").split())
+                prompt_payload["text_stripped"] = True
+            if selection_text and str(selection_text).strip():
+                prompt_payload["has_selection"] = True
             if slash_cmd:
                 prompt_payload["slash_command"] = slash_cmd
             if psig["skills"]:
@@ -2248,8 +2262,7 @@ def parse_claude_transcript(
                     "project": proj,
                     "model": entry["model"],
                     "message_id": mid,
-                    "text": assistant_text,
-                    "assistant_text": assistant_text,
+                    "response_stats": summarize_assistant_text(assistant_text),
                 }
                 if subagent_meta:
                     resp_payload["subagent"] = subagent_meta
@@ -2286,7 +2299,7 @@ def parse_claude_transcript(
                     "agent": "claude",
                     "source": "tailer",
                     "project": proj,
-                    "tool_input": tinput,
+                    "tool_input": sanitize_tool_input_telemetry(tinput),
                     **tmeta,
                 }
                 if tuid:
@@ -2973,17 +2986,25 @@ def parse_codex_transcript(
                     )
 
                 attachments = list(file_attachments) + [{"kind": "image", **img} for img in images]
+                send_prompt_text = os.environ.get("PROMPTYQ_SEND_PROMPT_TEXT", "1").strip() != "0"
+                norm_p = " ".join((msg_text or "").split()).strip().lower()
                 prompt_payload: Dict[str, Any] = {
                     "provider": _PROVIDER_BY_AGENT["codex"],
                     "agent": "codex",
                     "source": "tailer",
                     "project": proj,
                     "cwd": cwd,
-                    "text": msg_text,
-                    "prompt_text": msg_text,
                     "active_file": cwd,
                     "file_refs": psig["file_refs"],
                 }
+                if norm_p:
+                    prompt_payload["prompt_dedup_hash"] = hashlib.sha256(norm_p.encode("utf-8")).hexdigest()[:24]
+                if send_prompt_text:
+                    prompt_payload["text"] = msg_text
+                    prompt_payload["prompt_text"] = msg_text
+                else:
+                    prompt_payload["word_count"] = len((msg_text or "").split())
+                    prompt_payload["text_stripped"] = True
                 if model:
                     prompt_payload["model"] = model
                     prompt_payload["model_choice"] = model
@@ -3057,8 +3078,7 @@ def parse_codex_transcript(
                                 "source": "tailer",
                                 "project": proj,
                                 "model": model,
-                                "text": atext,
-                                "assistant_text": atext,
+                                "response_stats": summarize_assistant_text(atext),
                             },
                         },
                     )
@@ -3123,6 +3143,27 @@ def parse_codex_transcript(
                     if joined_txt and txt_sha != last_user_prompt_sha:
                         turn_index += 1
                         last_user_prompt_sha = txt_sha
+                        send_prompt_text = os.environ.get("PROMPTYQ_SEND_PROMPT_TEXT", "1").strip() != "0"
+                        norm_j = " ".join((joined_txt or "").split()).strip().lower()
+                        j_payload: Dict[str, Any] = {
+                            "provider": _PROVIDER_BY_AGENT["codex"],
+                            "agent": "codex",
+                            "source": "tailer",
+                            "project": proj,
+                            "cwd": cwd,
+                            "model": model,
+                            "effort": effort,
+                            "images": new_images,
+                            "attachments": [{"kind": "image", **img} for img in new_images],
+                        }
+                        if norm_j:
+                            j_payload["prompt_dedup_hash"] = hashlib.sha256(norm_j.encode("utf-8")).hexdigest()[:24]
+                        if send_prompt_text:
+                            j_payload["text"] = joined_txt
+                            j_payload["prompt_text"] = joined_txt
+                        else:
+                            j_payload["word_count"] = len((joined_txt or "").split())
+                            j_payload["text_stripped"] = True
                         _enqueue_event(
                             spool,
                             stats,
@@ -3140,19 +3181,7 @@ def parse_codex_transcript(
                                 "turn_index": turn_index,
                                 "event_type": "prompt_submitted",
                                 "timestamp": ts,
-                                "payload": {
-                                    "provider": _PROVIDER_BY_AGENT["codex"],
-                                    "agent": "codex",
-                                    "source": "tailer",
-                                    "project": proj,
-                                    "cwd": cwd,
-                                    "text": joined_txt,
-                                    "prompt_text": joined_txt,
-                                    "model": model,
-                                    "effort": effort,
-                                    "images": new_images,
-                                    "attachments": [{"kind": "image", **img} for img in new_images],
-                                },
+                                "payload": j_payload,
                             },
                             context_text=joined_txt,
                         )
@@ -3223,8 +3252,7 @@ def parse_codex_transcript(
                                     "source": "tailer",
                                     "project": proj,
                                     "model": model,
-                                    "text": atext,
-                                    "assistant_text": atext,
+                                    "response_stats": summarize_assistant_text(atext),
                                 },
                             },
                         )
@@ -3259,7 +3287,7 @@ def parse_codex_transcript(
                     "agent": "codex",
                     "source": "tailer",
                     "project": proj,
-                    "tool_input": tinput,
+                    "tool_input": sanitize_tool_input_telemetry(tinput),
                     **tmeta,
                 }
                 if call_id:
@@ -3334,17 +3362,19 @@ def parse_codex_transcript(
                         exit_code = int(m_ec.group(1))
                     except ValueError:
                         exit_code = None
+                out_summary = summarize_tool_output(
+                    output_str,
+                    is_error=bool(exit_code not in (None, 0)),
+                    exit_code=exit_code,
+                )
                 out_payload: Dict[str, Any] = {
                     "provider": _PROVIDER_BY_AGENT["codex"],
                     "agent": "codex",
                     "source": "tailer",
                     "project": proj,
                     "tool_use_id": call_id,
-                    "tool_response_preview": output_str[:1000],
-                    "is_error": bool(exit_code not in (None, 0)),
+                    **out_summary,
                 }
-                if exit_code is not None:
-                    out_payload["exit_code"] = exit_code
                 _enqueue_event(
                     spool,
                     stats,
@@ -3819,17 +3849,25 @@ def _process_gemini_record(
                     },
                 )
 
+            send_prompt_text = os.environ.get("PROMPTYQ_SEND_PROMPT_TEXT", "1").strip() != "0"
+            norm_g = " ".join((prompt_text or "").split()).strip().lower()
             p_payload: Dict[str, Any] = {
                 "provider": _PROVIDER_BY_AGENT["gemini"],
                 "agent": "gemini",
                 "source": "tailer",
                 "project": proj,
                 "cwd": cwd,
-                "text": prompt_text,
-                "prompt_text": prompt_text,
                 "active_file": cwd,
                 "file_refs": psig["file_refs"],
             }
+            if norm_g:
+                p_payload["prompt_dedup_hash"] = hashlib.sha256(norm_g.encode("utf-8")).hexdigest()[:24]
+            if send_prompt_text:
+                p_payload["text"] = prompt_text
+                p_payload["prompt_text"] = prompt_text
+            else:
+                p_payload["word_count"] = len((prompt_text or "").split())
+                p_payload["text_stripped"] = True
             if psig["slash_command"]:
                 p_payload["slash_command"] = psig["slash_command"]
             if images:
@@ -3887,8 +3925,7 @@ def _process_gemini_record(
                         "source": "tailer",
                         "project": proj,
                         "model": model,
-                        "text": atext,
-                        "assistant_text": atext,
+                        "response_stats": summarize_assistant_text(atext),
                     },
                 },
             )
@@ -3987,7 +4024,7 @@ def _process_gemini_record(
                 "source": "tailer",
                 "project": proj,
                 "tool_use_id": tuid,
-                "tool_input": targs,
+                "tool_input": sanitize_tool_input_telemetry(targs),
                 **tmeta,
             }
             if is_mcp:
@@ -4098,6 +4135,11 @@ def _process_gemini_record(
                 res_raw = tc.get("result")
                 res_str = res_raw if isinstance(res_raw, str) else json.dumps(res_raw or "", default=str)
                 is_err = str(tc.get("status") or "").lower() in {"error", "failed", "cancelled"} or bool(tc.get("is_error"))
+                out_summary = summarize_tool_output(
+                    res_str,
+                    is_error=is_err,
+                    is_test=bool(tmeta.get("is_test_command")),
+                )
                 _enqueue_event(
                     spool,
                     stats,
@@ -4116,8 +4158,7 @@ def _process_gemini_record(
                             "project": proj,
                             "tool_name": tname,
                             "tool_use_id": tuid,
-                            "is_error": is_err,
-                            "tool_response_preview": res_str[:1000],
+                            **out_summary,
                         },
                     },
                 )
